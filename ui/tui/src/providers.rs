@@ -1,7 +1,8 @@
 use std::io::{stdin, stdout, Write};
 use std::sync::Arc;
 
-use rx4::provider::{OpenAIProvider, Provider};
+use rx4::provider::{Message, OpenAIProvider, Provider, ProviderError, StreamResult};
+use serde_json::Value;
 
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
@@ -247,13 +248,95 @@ pub(crate) fn api_key(env_vars: &[&str], id: &str) -> Option<String> {
     provider_catalog::load_provider_key(id).ok().flatten()
 }
 
+const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+
 /// Base URL for the OpenAI provider; `OPENAI_BASE_URL` overrides the default.
 pub(crate) fn openai_base_url() -> String {
     std::env::var("OPENAI_BASE_URL")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+        .unwrap_or_else(|| OPENAI_BASE_URL.to_string())
+}
+
+struct OpenAiApiKeyProvider {
+    chat: OpenAIProvider,
+    native_key: Option<String>,
+}
+
+impl OpenAiApiKeyProvider {
+    fn new(base_url: String, key: String) -> Self {
+        let native_key = (base_url.trim_end_matches('/') == OPENAI_BASE_URL).then(|| key.clone());
+        Self {
+            chat: OpenAIProvider::with_base_url(base_url, key, "openai", "OpenAI"),
+            native_key,
+        }
+    }
+
+    fn responses_request(
+        &self,
+        messages: &[Message],
+        system: &Option<String>,
+        model: &str,
+        tools: &[Value],
+        effort: Option<&str>,
+    ) -> Option<reqwest::RequestBuilder> {
+        let key = self.native_key.as_ref()?;
+        let model = model.strip_prefix("openai/").unwrap_or(model);
+        // GPT-6+ Chat Completions rejects function tools with reasoning effort.
+        let major = model
+            .strip_prefix("gpt-")?
+            .split(['.', '-'])
+            .next()?
+            .parse::<u32>()
+            .ok()?;
+        if major < 6 || tools.is_empty() {
+            return None;
+        }
+        let mut body = opencode_go::responses_request_body(model, system, messages, tools, effort);
+        body["store"] = Value::Bool(false);
+        Some(
+            reqwest::Client::new()
+                .post(format!("{OPENAI_BASE_URL}/responses"))
+                .bearer_auth(key)
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .json(&body),
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for OpenAiApiKeyProvider {
+    fn id(&self) -> &str {
+        self.chat.id()
+    }
+
+    fn name(&self) -> &str {
+        self.chat.name()
+    }
+
+    async fn stream(
+        &self,
+        messages: &[Message],
+        system: &Option<String>,
+        model: &str,
+        tools: &[Value],
+        reasoning_effort: Option<&str>,
+    ) -> Result<StreamResult, ProviderError> {
+        if let Some(request) =
+            self.responses_request(messages, system, model, tools, reasoning_effort)
+        {
+            return opencode_go::ResponsesStream {
+                id: "openai",
+                name: "OpenAI",
+            }
+            .send(request)
+            .await;
+        }
+        self.chat
+            .stream(messages, system, model, tools, reasoning_effort)
+            .await
+    }
 }
 
 pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredProvider, String)> {
@@ -276,12 +359,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
             ConfiguredProvider {
                 id: "openai".to_string(),
                 name: "OpenAI".to_string(),
-                client: Arc::new(OpenAIProvider::with_base_url(
-                    openai_base_url(),
-                    key,
-                    "openai",
-                    "OpenAI",
-                )),
+                client: Arc::new(OpenAiApiKeyProvider::new(openai_base_url(), key)),
             },
             crate::model_mode::DEFAULT_MAIN_MODEL.to_string(),
         ));
@@ -501,6 +579,56 @@ mod tests {
         assert!(!ZAI_CHAT_URL.contains("openai.com"));
         assert_eq!(ZAI_DEFAULT_MODEL, "glm-5.3");
         assert_eq!(ZAI_MODELS, ["glm-5.3", "glm-5.3-flash"]);
+    }
+
+    #[test]
+    fn native_gpt6_tools_use_responses_with_reasoning() {
+        let provider = OpenAiApiKeyProvider::new(format!("{OPENAI_BASE_URL}/"), "test".into());
+        let tools = [serde_json::json!({"type":"function","function":{"name":"read"}})];
+        for model in [
+            "gpt-6.1-sol",
+            "gpt-6.2-sol",
+            "openai/gpt-6.3-astra",
+            "gpt-6-luna",
+            "gpt-10",
+        ] {
+            let request = provider
+                .responses_request(&[Message::user("hi")], &None, model, &tools, Some("high"))
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(
+                request.url().as_str(),
+                "https://api.openai.com/v1/responses"
+            );
+            assert_eq!(request.headers()["authorization"], "Bearer test");
+            assert!(!request.headers().contains_key("x-opencode-session"));
+            let body: Value =
+                serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body["model"], model.trim_start_matches("openai/"));
+            assert_eq!(body["tools"][0]["name"], "read");
+            assert_eq!(body["reasoning"]["effort"], "high");
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+        }
+    }
+
+    #[test]
+    fn custom_endpoints_older_models_and_tool_free_requests_keep_chat() {
+        let native = OpenAiApiKeyProvider::new(OPENAI_BASE_URL.into(), "test".into());
+        let proxy = OpenAiApiKeyProvider::new("https://proxy.local/v1".into(), "test".into());
+        let tools = [serde_json::json!({"name":"read"})];
+        for (provider, model, tools) in [
+            (&proxy, "gpt-6.1-sol", tools.as_slice()),
+            (&native, "gpt-5.5", &tools),
+            (&native, "gpt-4o", &tools),
+            (&native, "o3", &tools),
+            (&native, "gpt-6.3-astra", &[]),
+        ] {
+            assert!(provider
+                .responses_request(&[], &None, model, tools, Some("high"))
+                .is_none());
+        }
     }
 
     #[test]

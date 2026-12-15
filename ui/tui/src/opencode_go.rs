@@ -74,29 +74,28 @@ impl OpencodeGoProvider {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         Ok(headers)
     }
+}
 
-    async fn stream_responses(
-        &self,
-        messages: &[Message],
-        system: &Option<String>,
-        model: &str,
-        tools: &[Value],
-        reasoning_effort: Option<&str>,
+pub(crate) struct ResponsesStream {
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+impl ResponsesStream {
+    pub(crate) async fn send(
+        self,
+        request: reqwest::RequestBuilder,
     ) -> Result<StreamResult, ProviderError> {
-        let bare = model.split('/').next_back().unwrap_or(model);
-        let body = responses_request_body(bare, system, messages, tools, reasoning_effort);
-        let response = reqwest::Client::new()
-            .post(OPENCODE_GO_RESPONSES_URL)
-            .headers(self.headers()?)
-            .json(&body)
+        let Self { id, name } = self;
+        let response = request
             .send()
             .await
-            .map_err(|error| ProviderError::Api(format!("OpenCode Go request failed: {error}")))?;
+            .map_err(|error| ProviderError::Api(format!("{name} request failed: {error}")))?;
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
             return Err(ProviderError::Api(format!(
-                "OpenCode Go request failed (HTTP {status}): {}",
+                "{name} request failed (HTTP {status}): {}",
                 text.chars().take(300).collect::<String>()
             )));
         }
@@ -114,7 +113,7 @@ impl OpencodeGoProvider {
                     Ok(chunk) => chunk,
                     Err(error) => {
                         failed = Some(ProviderError::Api(format!(
-                            "opencode-go stream read failed: {error}"
+                            "{id} stream read failed: {error}"
                         )));
                         break;
                     }
@@ -123,7 +122,7 @@ impl OpencodeGoProvider {
                 while let Some(position) = buffer.find("\n\n") {
                     let block = buffer[..position].to_string();
                     buffer = buffer[position + 2..].to_string();
-                    if let Err(error) = handle_sse_block(&block, &tx, &mut calls) {
+                    if let Err(error) = handle_sse_block(name, &block, &tx, &mut calls) {
                         failed = Some(error);
                         break;
                     }
@@ -133,7 +132,7 @@ impl OpencodeGoProvider {
                 }
             }
             if failed.is_none() && !buffer.trim().is_empty() {
-                failed = handle_sse_block(&buffer, &tx, &mut calls).err();
+                failed = handle_sse_block(name, &buffer, &tx, &mut calls).err();
             }
             if let Some(error) = failed {
                 let _ = tx.send(Err(error));
@@ -194,9 +193,18 @@ impl Provider for OpencodeGoProvider {
         reasoning_effort: Option<&str>,
     ) -> Result<StreamResult, ProviderError> {
         if is_responses_model(model) {
-            return self
-                .stream_responses(messages, system, model, tools, reasoning_effort)
-                .await;
+            let bare = model.split('/').next_back().unwrap_or(model);
+            let body = responses_request_body(bare, system, messages, tools, reasoning_effort);
+            let request = reqwest::Client::new()
+                .post(OPENCODE_GO_RESPONSES_URL)
+                .headers(self.headers()?)
+                .json(&body);
+            return ResponsesStream {
+                id: OPENCODE_GO_ID,
+                name: "OpenCode Go",
+            }
+            .send(request)
+            .await;
         }
         self.chat
             .stream(messages, system, model, tools, reasoning_effort)
@@ -205,6 +213,7 @@ impl Provider for OpencodeGoProvider {
 }
 
 fn handle_sse_block(
+    name: &str,
     block: &str,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<StreamEvent, ProviderError>>,
     calls: &mut BTreeMap<usize, ToolCall>,
@@ -219,7 +228,7 @@ fn handle_sse_block(
         return Ok(());
     }
     let event: Value = serde_json::from_str(&data)
-        .map_err(|error| ProviderError::Api(format!("invalid OpenCode Go SSE event: {error}")))?;
+        .map_err(|error| ProviderError::Api(format!("invalid {name} SSE event: {error}")))?;
     let event_type = event
         .get("type")
         .and_then(Value::as_str)
@@ -310,7 +319,7 @@ fn handle_sse_block(
         }
         "error" | "response.failed" => {
             return Err(ProviderError::Api(format!(
-                "OpenCode Go error: {}",
+                "{name} error: {}",
                 event.to_string().chars().take(300).collect::<String>()
             )));
         }
@@ -397,7 +406,7 @@ mod tests {
             "data: [DONE]",
         ];
         for block in blocks {
-            handle_sse_block(block, &tx, &mut calls).unwrap();
+            handle_sse_block("OpenCode Go", block, &tx, &mut calls).unwrap();
         }
         drop(tx);
         let mut deltas = Vec::new();
@@ -419,6 +428,7 @@ mod tests {
             tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent, ProviderError>>();
         let mut calls = BTreeMap::new();
         let result = handle_sse_block(
+            "OpenCode Go",
             r#"data: {"type":"error","message":"boom"}"#,
             &tx,
             &mut calls,
@@ -432,6 +442,7 @@ mod tests {
             tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent, ProviderError>>();
         let mut calls = BTreeMap::new();
         handle_sse_block(
+            "OpenCode Go",
             r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"input_tokens_details":{"cached_tokens":4}}}}"#,
             &tx,
             &mut calls,
