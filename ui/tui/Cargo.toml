@@ -1,6 +1,6 @@
 [package]
 name = "telekinesis"
-version = "0.6.27"
+version = "0.6.28"
 edition = "2021"
 license = "MPL-2.0"
 description = "AI coding agent TUI — rx4 harness + crepuscularity-tui, pi-first UX"
@@ -31,7 +31,7 @@ strip = true
 panic = "abort"
 
 [dependencies]
-crepuscularity-tui = "0.4.23"
+crepuscularity-tui = { git = "https://github.com/tschk/crepuscularity", rev = "e3ac4b1c414a16681cb2ed25aeb84df29298b6f3" }
 crossterm = "0.29"
 charmed-glamour = "0.2.0"
 ansi-to-tui = { version = "8.0.1", default-features = false }

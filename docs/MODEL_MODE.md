@@ -71,8 +71,11 @@ nonempty `question` string for a specific question and any additional evidence:
 ```
 
 Each invocation makes one model call with the question and a snapshot of the
-current session. The transcript is quoted evidence, not executable tool
-protocol. The newest 64 KiB are retained; longer transcripts explicitly report
+current session. The question and evidence have separate fields in one
+consultation request. Evidence labels distinguish the caller's requests,
+unverified assistant statements and observed tool outputs; they are not replayed
+as the consultant's own conversation. System instructions and pending oracle
+tool requests are excluded from the evidence. The newest 64 KiB are retained; longer transcripts explicitly report
 that older context was truncated. The question is always supplied in full.
 Shared tools read the executing agent's history, not a captured parent session.
 Workspace files are available only when their contents have entered the

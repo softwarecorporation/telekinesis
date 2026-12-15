@@ -61,6 +61,22 @@ pub const TODOS_EXTENSION: &str = "telekinesis.todos";
 pub const INTERRUPTED_INFO_KEY: &str = "interrupted";
 /// Esc-cancel `session_info` key so a cancelled turn is not classified as a crash.
 pub const CANCELLED_INFO_KEY: &str = "cancelled";
+pub const NAME_INFO_KEY: &str = "name";
+
+/// Session names are single-line host text, never terminal control sequences.
+pub fn sanitize_session_name(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
 
 /// Session header — first line of the JSONL file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +244,26 @@ impl PiSession {
 
     pub fn append_label(&mut self, text: impl Into<String>) -> u64 {
         self.append(PiEntryType::Label { text: text.into() })
+    }
+
+    pub fn append_session_name(&mut self, name: &str) -> u64 {
+        self.append(PiEntryType::SessionInfo {
+            key: NAME_INFO_KEY.into(),
+            value: sanitize_session_name(name),
+        })
+    }
+
+    /// Latest name metadata. `Some("")` explicitly clears an earlier name.
+    pub fn session_name(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.entry_type {
+                PiEntryType::SessionInfo { key, value } if key == NAME_INFO_KEY => {
+                    Some(sanitize_session_name(value))
+                }
+                _ => None,
+            })
     }
 
     /// Fork the session from a specific entry (pi branching).
@@ -679,6 +715,44 @@ fn clone_entry_type(et: &PiEntryType) -> PiEntryType {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn session_names_persist_latest_clear_and_isolate_sessions() {
+        let dir = TempDir::new().unwrap();
+        let mut session = PiSession::new("/project", "model");
+        let mut other = PiSession::new("/project", "model");
+        assert_eq!(session.session_name(), None);
+        session.append_session_name("first");
+        let path = session.save_jsonl(dir.path()).unwrap();
+        other.append_session_name("unrelated");
+        let other_path = other.save_jsonl(dir.path()).unwrap();
+        let mut session = PiSession::load_jsonl(&path).unwrap();
+        assert_eq!(session.session_name().as_deref(), Some("first"));
+        session.append_session_name("  next\nline\tname\u{1b}  ");
+        session.append(PiEntryType::SessionInfo {
+            key: "unrelated".into(),
+            value: "ignored".into(),
+        });
+        session.save_jsonl(dir.path()).unwrap();
+        let mut session = PiSession::load_jsonl(&path).unwrap();
+        assert_eq!(session.session_name().as_deref(), Some("next line name"));
+        session.append_session_name("\n\t");
+        session.save_jsonl(dir.path()).unwrap();
+        assert_eq!(
+            PiSession::load_jsonl(&path)
+                .unwrap()
+                .session_name()
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            PiSession::load_jsonl(&other_path)
+                .unwrap()
+                .session_name()
+                .as_deref(),
+            Some("unrelated")
+        );
+    }
 
     #[test]
     fn session_roundtrip() {

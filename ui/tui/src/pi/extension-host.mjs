@@ -19,8 +19,10 @@ const strict = (name, values) => new Proxy(values, {
 let check;
 let typeModule;
 const tools = new Map();
+const commands = new Map();
 const handlers = new Map();
 let loading = false;
+let commandState;
 const supportedEvents = new Set(["session_start", "session_shutdown", "tool_call"]);
 
 const imports = {
@@ -38,6 +40,39 @@ const imports = {
 };
 
 const api = strict("ExtensionAPI", {
+  registerCommand(name, command) {
+    if (!loading) capability("dynamic command registration");
+    if (typeof name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name)) throw new Error("Invalid extension command name");
+    for (const key of Object.keys(command)) if (!["description", "handler"].includes(key)) capability(`CommandDefinition.${key}`);
+    if (typeof command.handler !== "function" || (command.description !== undefined && typeof command.description !== "string")) throw new Error("Invalid command definition");
+    if (commands.has(name)) throw new Error(`Duplicate extension command: ${name}`);
+    commands.set(name, command);
+  },
+  getSessionName() {
+    if (!commandState) capability("getSessionName outside command context");
+    return commandState.sessionName;
+  },
+  setSessionName(name) {
+    if (!commandState) capability("setSessionName outside command context");
+    if (typeof name !== "string") throw new Error("Session name must be a string");
+    name = name.replace(/\p{Cc}/gu, " ").trim();
+    commandState.sessionName = name;
+    commandState.effects.sessionName = name;
+  },
+  sendUserMessage(content, options) {
+    if (!commandState) capability("sendUserMessage outside idle command context");
+    if (options !== undefined) {
+      for (const key of Object.keys(options)) if (key !== "deliverAs") capability(`sendUserMessage.${key}`);
+      if (options.deliverAs !== undefined && !["steer", "followUp"].includes(options.deliverAs)) capability("sendUserMessage delivery mode");
+    }
+    if (Array.isArray(content)) {
+      if (!content.length || content.some(c => c.type !== "text" || typeof c.text !== "string" || Object.keys(c).some(k => !["type", "text"].includes(k)))) capability("sendUserMessage: only text content supported");
+      content = content.map(c => c.text).join("\n");
+    }
+    if (typeof content !== "string" || !content.trim()) throw new Error("User message must contain text");
+    if (commandState.effects.prompt !== undefined) capability("multiple user messages per command");
+    commandState.effects.prompt = content;
+  },
   registerTool(tool) {
     if (!loading) capability("dynamic tool registration");
     const allowed = new Set(["name", "label", "description", "parameters", "execute"]);
@@ -58,12 +93,18 @@ const api = strict("ExtensionAPI", {
   },
 });
 
-function context(snapshot) {
-  return strict("ExtensionContext", {
+function context(snapshot, command = false) {
+  const values = {
     cwd: snapshot.cwd,
     mode: "rpc",
     hasUI: false,
-    ui: strict("ExtensionContext.ui", {}),
+    ui: strict("ExtensionContext.ui", command ? {
+      notify(message, type = "info") {
+        if (!commandState) capability("ui.notify outside command context");
+        if (typeof message !== "string" || !["info", "warning", "error"].includes(type)) throw new Error("Invalid notification");
+        commandState.effects.notifications.push({ message, type });
+      },
+    } : {}),
     sessionManager: strict("sessionManager", {
       getSessionId: () => snapshot.sessionId ?? capability("sessionManager.getSessionId in tool context"),
       getSessionName: () => snapshot.sessionName ?? capability("sessionManager.getSessionName in tool context"),
@@ -72,7 +113,12 @@ function context(snapshot) {
       getLeafId: () => snapshot.leafId,
       getEntry: (id) => structuredClone(snapshot.entries.find((entry) => entry.id === id)),
     }),
-  });
+  };
+  if (command) {
+    values.isIdle = () => true;
+    values.waitForIdle = async () => {};
+  }
+  return strict(command ? "ExtensionCommandContext" : "ExtensionContext", values);
 }
 
 async function dispatch(request) {
@@ -97,7 +143,20 @@ async function dispatch(request) {
       }
     } finally { loading = false; }
     if (tools.size && !check) capability("tool argument validation: configure typebox_module");
-    return [...tools.values()].map(({ name, description, parameters }) => ({ name, description, parameters }));
+    return {
+      tools: [...tools.values()].map(({ name, description, parameters }) => ({ name, description, parameters })),
+      commands: [...commands.entries()].map(([name, { description }]) => ({ name, description: description ?? "" })),
+    };
+  }
+  if (request.op === "command") {
+    const command = commands.get(request.name);
+    if (!command) throw new Error(`Unknown extension command: ${request.name}`);
+    commandState = { sessionName: request.context.sessionName, effects: { notifications: [] } };
+    try {
+      const result = await command.handler(request.args, context(request.context, true));
+      if (result !== undefined) capability("command return value");
+      return commandState.effects;
+    } finally { commandState = undefined; }
   }
   const ctx = context(request.context);
   if (request.op === "event") {

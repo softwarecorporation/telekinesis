@@ -177,12 +177,12 @@ fuzzy-completes model names across configured providers.
 | `Shift+Enter` | new line |
 | `Esc` | cancel task / close menus / clear input |
 | `Ctrl+C` | interrupt / clear draft (press again with empty input to exit) |
-| `Ctrl+L` | clear screen |
+| `Ctrl+L` | clear and redraw screen |
 | `Ctrl+B` | toggle header |
 | `←` / `→` | move input cursor |
 | `Ctrl+←` / `Ctrl+→` (or `Alt+←/→`) | move by word |
 | `Home` / `End` | cursor to start / end of input |
-| `Ctrl+Home` / `Ctrl+End` | jump to top / bottom of chat |
+| `Ctrl+Home` / `Ctrl+End` | jump to start of live response / resume following output |
 | `Ctrl+A` / `Ctrl+E` | cursor to start / end of input |
 | `Ctrl+K` / `Ctrl+U` | delete to end / start of input |
 | `Ctrl+W`, `Ctrl+Backspace`, `Alt+Backspace` | delete word backwards |
@@ -191,7 +191,13 @@ fuzzy-completes model names across configured providers.
 | `Up` / `Down` | input history |
 | `Shift+Tab` | cycle reasoning effort |
 | `Alt+Shift+←/→` | cycle agent scope (coding → research → plan → ask → computer_use) |
-| `PgUp` / `PgDn` | scroll chat view |
+| `PgUp` / `PgDn` | page live response or plan approval preview |
+
+Completed output lives in your terminal's native scrollback. Paging pauses
+following while a response streams and keeps the paused view when it finishes;
+`Ctrl+End` returns to follow mode. Long drafts show a horizontal window around
+the edit cursor without truncating submitted text. Pasted tabs become four
+spaces, and narrow terminals use a compact status line.
 
 Model selector: type to search **across all configured providers** with
 fuzzy ranking (`provider`, `provider/id`, and bare id all match — e.g. `codex 55`
