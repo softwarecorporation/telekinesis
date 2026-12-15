@@ -12,13 +12,26 @@ enum Presentation {
     Oneshot {},
     Interactive {},
     Answer { answer: String },
+    Ls {},
+    Pwd {},
 }
 
 const MAX_ANSWER: usize = 1024;
 
 fn parse_route(arguments: &str, allow_answer: bool) -> anyhow::Result<Presentation> {
     anyhow::ensure!(arguments.len() <= 8192, "presentation response too large");
-    let route = serde_json::from_str(arguments)?;
+    // Some providers omit mode when the answer is the entire payload.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AnswerOnly {
+        answer: String,
+    }
+    let route = serde_json::from_str(arguments).or_else(|_| {
+        serde_json::from_str(arguments).map(|AnswerOnly { answer }| Presentation::Answer { answer })
+    })?;
+    if matches!(route, Presentation::Ls {} | Presentation::Pwd {}) {
+        anyhow::ensure!(allow_answer && cfg!(unix), "local display unavailable");
+    }
     if let Presentation::Answer { answer } = &route {
         anyhow::ensure!(
             allow_answer
@@ -47,6 +60,11 @@ async fn presentation(
     if allow_answer {
         system.push_str(DIRECT);
         properties["mode"]["enum"] = serde_json::json!(["oneshot", "interactive", "answer"]);
+        if cfg!(unix) {
+            system.push_str(" For a basic directory listing or a question about how to list files, return {\"mode\":\"ls\"}. For showing or learning how to show the working directory, return {\"mode\":\"pwd\"}. TK prints the command tip and its live output locally. Omit answer for these modes. Use answer instead for explanation only when the user opts out of a demonstration. Use oneshot for specific paths, flags, filtering, analysis or further actions.");
+            properties["mode"]["enum"] =
+                serde_json::json!(["oneshot", "interactive", "answer", "ls", "pwd"]);
+        }
         properties["answer"] =
             serde_json::json!({"type":"string","minLength":1,"maxLength":MAX_ANSWER});
     }
@@ -166,6 +184,23 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
     match route {
         Presentation::Oneshot {} => crate::exec::run_short(args),
         Presentation::Interactive {} => crate::tui::run_tui_prompt(args),
+        Presentation::Ls {} => {
+            println!("Use ls");
+            let status = std::process::Command::new("/bin/ls").arg("-q").status()?;
+            anyhow::ensure!(status.success(), "ls failed ({status})");
+            Ok(())
+        }
+        Presentation::Pwd {} => {
+            println!("Use pwd");
+            println!(
+                "{}",
+                std::env::current_dir()?
+                    .display()
+                    .to_string()
+                    .replace(char::is_control, "?")
+            );
+            Ok(())
+        }
         Presentation::Answer { answer } => {
             println!("{}", answer.trim());
             Ok(())
@@ -293,6 +328,12 @@ mod tests {
             }
         );
         assert!(parse_route(call, false).is_err());
+        let bare = r#"{"answer":"Paris."}"#;
+        assert_eq!(
+            parse_route(bare, true).unwrap(),
+            parse_route(call, true).unwrap()
+        );
+        assert!(parse_route(bare, false).is_err());
         for allow in [false, true] {
             assert_eq!(
                 parse_route(r#"{"mode":"oneshot"}"#, allow).unwrap(),
@@ -306,8 +347,21 @@ mod tests {
     }
 
     #[test]
+    fn local_output_requires_an_explicit_fixed_mode() {
+        for call in [r#"{"mode":"ls"}"#, r#"{"mode":"pwd"}"#] {
+            assert_eq!(parse_route(call, true).is_ok(), cfg!(unix));
+            assert!(parse_route(call, false).is_err());
+        }
+    }
+
+    #[test]
     fn invalid_routes_never_authorize_execution_or_print_controls() {
         for call in [
+            r#"{"mode":"ls","path":"/"}"#,
+            r#"{"mode":"ls; touch bad"}"#,
+            r#"{"answer":"oops","command":"ls"}"#,
+            r#"{"answer":"a\u001b[2J"}"#,
+            r#"{"mode":"unknown","answer":"oops"}"#,
             r#"{"mode":"oneshot","answer":"oops"}"#,
             r#"{"mode":"interactive","extra":true}"#,
             r#"{"mode":"answer"}"#,

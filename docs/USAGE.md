@@ -87,8 +87,12 @@ tk summarize this repo > summary.txt   # headless; no classification
 ```
 
 The selected main model can answer a self-contained factual question in the
-routing call itself. Tasks needing tools, local context, or current information
-continue through Rotary. Explicit provider and model options override the saved main selection.
+routing call itself. On Unix, it can also select a local demonstration of `ls`
+or `pwd`. For example, `tk how do I list files` can print `Use ls` followed by
+the current directory listing. TK sends no output back to the model. These
+demonstrations accept no model-supplied arguments or shell text. Tasks needing
+other tools or context continue through Rotary. Explicit provider and model
+options override the saved main selection.
 The classifier selects presentation from the intended workflow, not keyword
 heuristics or prompt length. The host bounds the call with a 15-second timeout.
 An invalid response, provider error, or timeout prints a notice and opens the
@@ -96,7 +100,7 @@ interactive TUI with the original prompt.
 
 | presentation | behavior |
 |---|---|
-| Direct | Prints one plain-text line and exits without a second inference. |
+| Direct | Prints a short answer and any local demonstration, then exits without a second inference. |
 | Short | Uses the existing Rotary loop, suppresses routine tool and progress output, prints the final result, and exits. Errors remain visible. |
 | Interactive | Opens the existing TUI, submits the initial prompt exactly once, and stays open for follow-up work. |
 
