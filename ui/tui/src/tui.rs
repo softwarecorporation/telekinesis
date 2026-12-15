@@ -25,6 +25,16 @@ use crate::providers::{choose_provider, push_system_message, run_login, setup_pr
 use crate::slash::{clean_search_text, handle_slash_command};
 use crate::tools::discover_mcp_tools;
 
+/// Restore terminal input even when initialization, drawing, or event reads fail.
+struct TerminalInputGuard;
+
+impl Drop for TerminalInputGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(stdout(), DisableBracketedPaste, crossterm::cursor::Show);
+        let _ = disable_raw_mode();
+    }
+}
+
 /// Provider rail to start on: the persisted provider when it is still
 /// configured, else the provider that owns the persisted model.
 pub(crate) fn preferred_provider_index(
@@ -218,6 +228,7 @@ fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow:
     }
     // The engine holds todos in memory only; the session is the durable copy.
     agent.set_todo_state(session.todos());
+    agent.session_handle().write().name = session.session_name().unwrap_or_default();
     Ok(())
 }
 
@@ -474,6 +485,7 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
     let _rt_guard = rt.enter();
 
     enable_raw_mode()?;
+    let input_guard = TerminalInputGuard;
     let mut stdout = stdout();
     crossterm::execute!(stdout, EnableBracketedPaste)?;
     stdout.flush()?;
@@ -482,7 +494,7 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
     let mut terminal = crepuscularity_tui::ratatui::Terminal::with_options(
         backend,
         crepuscularity_tui::ratatui::TerminalOptions {
-            viewport: crepuscularity_tui::ratatui::Viewport::Inline(9),
+            viewport: crepuscularity_tui::ratatui::Viewport::Inline(12),
         },
     )?;
 
@@ -501,29 +513,27 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
         app.refresh_branch();
         app.maybe_run_file_search(event_tx.clone());
 
-        let width = terminal.size()?.width;
+        let size = terminal.size()?;
+        let width = size.width;
         let scrollback = app.take_scrollback(width as usize);
-        if !scrollback.is_empty() {
-            terminal.insert_before(scrollback.len() as u16, |buffer| {
-                for (index, line) in scrollback.iter().enumerate() {
+        for chunk in scrollback.chunks(1024) {
+            terminal.insert_before(chunk.len() as u16, |buffer| {
+                for (index, line) in chunk.iter().enumerate() {
                     buffer.set_line(0, index as u16, line, width);
                 }
             })?;
         }
 
-        app.update_template(&mut tpl);
-        if !tpl.changed_keys().is_empty() {
-            terminal.draw(|f| {
-                if let Err(e) = tpl.draw(f, f.area()) {
-                    use crepuscularity_tui::ratatui::style::Style;
-                    use crepuscularity_tui::ratatui::widgets::Paragraph;
-                    let p = Paragraph::new(format!("Template error: {e}"))
-                        .style(Style::default().fg(crepuscularity_tui::ratatui::style::Color::Red));
-                    f.render_widget(p, f.area());
-                }
-            })?;
-            tpl.mark_rendered();
-        }
+        app.prepare_frame(&mut tpl, width, size.height.min(12));
+        terminal.draw(|f| {
+            if let Err(e) = tpl.draw_if_changed(f, f.area()) {
+                use crepuscularity_tui::ratatui::style::Style;
+                use crepuscularity_tui::ratatui::widgets::Paragraph;
+                let p = Paragraph::new(format!("Template error: {e}"))
+                    .style(Style::default().fg(crepuscularity_tui::ratatui::style::Color::Red));
+                f.render_widget(p, f.area());
+            }
+        })?;
 
         if crossterm::event::poll(std::time::Duration::from_millis(100))? {
             match crossterm::event::read()? {
@@ -543,6 +553,8 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                     }
                     if app.plan_prompt {
                         match key.code {
+                            KeyCode::PageUp => app.scroll_live(-1, width, size.height.min(12)),
+                            KeyCode::PageDown => app.scroll_live(1, width, size.height.min(12)),
                             KeyCode::Char('y') | KeyCode::Char('Y') => {
                                 app.resolve_plan(true);
                             }
@@ -636,7 +648,19 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                                 break;
                             }
                             if text.starts_with('/') {
-                                handle_slash_command(&mut app, &text, &agent, &event_tx);
+                                #[cfg(feature = "pi-compat")]
+                                let extension_handled = crate::slash::handle_extension_command(
+                                    &mut app,
+                                    &text,
+                                    &agent,
+                                    &event_tx,
+                                    pi_extensions.as_ref(),
+                                );
+                                #[cfg(not(feature = "pi-compat"))]
+                                let extension_handled = false;
+                                if !extension_handled {
+                                    handle_slash_command(&mut app, &text, &agent, &event_tx);
+                                }
                             } else if !text.is_empty() {
                                 app.submit_prompt(&agent, event_tx.clone());
                             }
@@ -679,6 +703,7 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                         }
                         (KeyCode::Char('l'), KeyModifiers::CONTROL) => {
                             let _ = terminal.clear();
+                            tpl.invalidate();
                         }
                         (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
                             app.show_header = !app.show_header;
@@ -815,13 +840,14 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                             app.delete_forward_at_cursor();
                         }
                         (KeyCode::PageUp, _) => {
-                            app.auto_scroll = false;
+                            app.scroll_live(-1, width, size.height.min(12));
                         }
                         (KeyCode::PageDown, _) => {
-                            app.auto_scroll = true;
+                            app.scroll_live(1, width, size.height.min(12));
                         }
                         (KeyCode::Home, KeyModifiers::CONTROL) => {
                             app.auto_scroll = false;
+                            app.scroll_offset = 0;
                         }
                         (KeyCode::End, KeyModifiers::CONTROL) => {
                             app.auto_scroll = true;
@@ -832,7 +858,9 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                         (KeyCode::End, _) => {
                             app.cursor_to_end();
                         }
-                        (KeyCode::Char(c), _) => {
+                        (KeyCode::Char(c), modifiers)
+                            if !modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
                             app.insert_at_cursor(&c.to_string());
                             if app.selecting_model {
                                 app.reset_model_choice();
@@ -850,9 +878,8 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
     }
 
     terminal.backend_mut().flush()?;
-    crossterm::execute!(terminal.backend_mut(), DisableBracketedPaste)?;
     drop(terminal);
-    disable_raw_mode()?;
+    drop(input_guard);
     // Flush any session entries buffered by the persist throttle.
     #[cfg(feature = "pi-compat")]
     {
@@ -976,7 +1003,7 @@ pub(crate) fn wrap_scrollback_line(
 ) -> Vec<Line<'static>> {
     use crepuscularity_tui::ratatui::style::Style;
 
-    let prefix_width = prefix.chars().count();
+    let prefix_width = Line::raw(prefix).width();
     let content_width = width.saturating_sub(prefix_width).max(1);
     let chars = text.chars().collect::<Vec<_>>();
     if chars.is_empty() {
@@ -985,14 +1012,24 @@ pub(crate) fn wrap_scrollback_line(
     let mut lines = Vec::new();
     let mut remaining = chars.as_slice();
     while !remaining.is_empty() {
-        let split = if remaining.len() <= content_width {
-            remaining.len()
+        let mut cells = 0;
+        let mut fit = 0;
+        for character in remaining {
+            let next = Line::raw(character.to_string()).width();
+            if cells + next > content_width && fit > 0 {
+                break;
+            }
+            cells += next;
+            fit += 1;
+        }
+        let split = if fit == remaining.len() {
+            fit
         } else {
-            remaining[..content_width]
+            remaining[..fit]
                 .iter()
                 .rposition(|ch| ch.is_whitespace())
                 .filter(|index| *index > 0)
-                .unwrap_or(content_width)
+                .unwrap_or(fit)
         };
         let chunk = remaining[..split].iter().collect::<String>();
         remaining = &remaining[split..];

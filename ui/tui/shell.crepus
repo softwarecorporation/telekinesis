@@ -1,4 +1,4 @@
-div w-full h-fit flex-col
+div w-full h-full flex-col
   if {show_header}
     div h-fit flex-col
       span text-xs text-zinc-600
@@ -7,40 +7,41 @@ div w-full h-fit flex-col
         span w-fit text-xs text-amber-400
           "{spinner}"
 
-  div h-fit flex-col
-    for message in {messages}
-      if {block_break}
-        div h-[1]
-      if {is_tool}
-        div h-fit flex-col
-          span text-xs text-zinc-500
-            "| {tool_name}"
-          for line in {lines}
-            span text-xs text-zinc-500
-              "  {text}"
-      else if {is_user}
-        div h-fit flex-col
-          for line in {lines}
-            span text-sm text-blue-400
-              "{text}"
-      else
-        div h-fit flex-col
-          if {is_thinking}
-            span text-sm text-zinc-500
-              "· thinking"
-          for line in {lines}
-            span text-sm text-zinc-200
-              "{text}"
-
-  if {plan_prompt}
-    div h-fit border-t border-indigo-700 flex-col
+  div flex-1 flex-col overflow-y-scroll scroll-bottom={auto_scroll}
+    if {plan_prompt}
       span text-sm text-indigo-400
         "| plan approval"
       for line in {plan_rows}
         span text-xs text-zinc-400
           "  {text}"
-      span text-xs text-zinc-500
-        "  y approve · n reject"
+    else
+      for message in {messages}
+        if {block_break}
+          div h-[1]
+        if {is_tool}
+          div h-fit flex-col
+            span text-xs text-zinc-500
+              "| {tool_name}"
+            for line in {lines}
+              span text-xs text-zinc-500
+                "  {text}"
+        else if {is_user}
+          div h-fit flex-col
+            for line in {lines}
+              span text-sm text-blue-400
+                "{text}"
+        else
+          div h-fit flex-col
+            if {is_thinking}
+              span text-sm text-zinc-500
+                "· thinking"
+            for line in {lines}
+              span text-sm text-zinc-200
+                "{text}"
+
+  if {plan_prompt}
+    span text-xs text-indigo-400
+      "plan · y approve · n reject · PgUp/PgDn read"
   else if {permission_prompt}
     div h-fit border-t border-amber-700 flex-col
       span text-sm text-amber-400
@@ -163,7 +164,9 @@ div w-full h-fit flex-col
     else if {selecting_model}
       div h-fit flex-col
         span text-sm text-indigo-400
-          "model · ‹ {selected_provider} › · search: {input_before}{cursor}{input_after}"
+          "model · ‹ {selected_provider} ›"
+        span text-sm text-indigo-300
+          "search: {input_before}{cursor}{input_after}"
         for model in {model_rows}
           if {selected}
             span text-sm text-indigo-300
@@ -182,7 +185,7 @@ div w-full h-fit flex-col
     else
       if {has_slash_suggestions}
         div h-fit flex-col
-          for command in {slash_rows}
+          for suggestion in {slash_rows}
             if {selected}
               span text-sm text-indigo-300
                 "  › {command} — {desc}"
@@ -206,13 +209,14 @@ div w-full h-fit flex-col
         "{prompt_char} {input_before}{cursor}{input_after}"
 
   div h-fit flex-col
-    div h-[1] flex-row gap-2
-      span w-fit text-xs text-zinc-600
-        "${cost}"
-      span w-fit text-xs text-zinc-600
-        "· {usage}"
-      span w-fit text-xs text-zinc-600
-        "· {project} ({branch})"
+    if {!compact}
+      div h-[1] flex-row gap-2
+        span w-fit text-xs text-zinc-600
+          "${cost}"
+        span w-fit text-xs text-zinc-600
+          "· {usage}"
+        span w-fit text-xs text-zinc-600
+          "· {project} ({branch})"
     div h-[1] flex-row gap-2
       span w-fit text-xs text-indigo-400
         "{model} · {effort} · {agent_mode}"

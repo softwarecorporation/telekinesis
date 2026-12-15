@@ -553,6 +553,7 @@ pub(crate) struct App {
     pub(crate) provider_choice: usize,
     pub(crate) busy: bool,
     pub(crate) auto_scroll: bool,
+    pub(crate) scroll_offset: usize,
     pub(crate) input_history: Vec<String>,
     pub(crate) history_index: Option<usize>,
     pub(crate) history_draft: String,
@@ -686,6 +687,7 @@ impl App {
             provider_choice: 0,
             busy: false,
             auto_scroll: true,
+            scroll_offset: 0,
             input_history: load_history(),
             history_index: None,
             history_draft: String::new(),
@@ -925,6 +927,7 @@ impl App {
         let pasted: String = pasted
             .replace("\r\n", "\n")
             .replace('\r', "\n")
+            .replace('\t', "    ")
             .chars()
             .filter(|character| *character == '\n' || !character.is_control())
             .collect();
@@ -1024,6 +1027,8 @@ impl App {
                 self.plan_prompt = true;
                 self.plan_rows = bounded_plan_preview(&proposal);
                 self.plan_respond = Some(respond);
+                self.auto_scroll = false;
+                self.scroll_offset = 0;
             }
         }
         if let Some(rx) = self.auto_plan_rx.as_mut() {
@@ -1056,6 +1061,8 @@ impl App {
         }
         self.plan_prompt = false;
         self.plan_rows.clear();
+        self.auto_scroll = true;
+        self.scroll_offset = 0;
     }
 
     pub(crate) fn cancel_turn(&mut self) {
@@ -1127,6 +1134,113 @@ impl App {
             .and_then(|agent| agent.try_lock().ok().map(|agent| agent.total_cost()));
         if let Some(total) = total {
             self.cost = (total - self.cost_baseline).max(0.0);
+        }
+    }
+
+    pub(crate) fn scroll_live(&mut self, direction: isize, width: u16, height: u16) {
+        use crepuscularity_tui::ratatui::widgets::{Paragraph, Wrap};
+
+        let row_height = |text: String| {
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .line_count(width.max(1))
+        };
+        let total: usize = if self.plan_prompt {
+            1 + self
+                .plan_rows
+                .iter()
+                .map(|text| row_height(format!("  {text}")))
+                .sum::<usize>()
+        } else {
+            self.messages
+                .iter()
+                .map(|message| {
+                    let text = if message.is_tool {
+                        format!("| {}\n  {}", message.tool_name, message.content)
+                    } else {
+                        message.content.clone()
+                    };
+                    row_height(text) + 1
+                })
+                .sum()
+        };
+        let visible = usize::from(height.saturating_sub(6)).max(1);
+        let max_offset = total.saturating_sub(visible);
+        let current = if self.auto_scroll {
+            max_offset
+        } else {
+            self.scroll_offset
+        };
+        self.scroll_offset = current
+            .saturating_add_signed(direction * visible as isize)
+            .min(max_offset);
+        self.auto_scroll = self.scroll_offset == max_offset;
+    }
+
+    /// Keep the selected menu row and the edit caret visible in an inline terminal.
+    /// The draft itself is never truncated; newlines are shown as return markers.
+    pub(crate) fn prepare_frame(&mut self, tpl: &mut Template, width: u16, height: u16) {
+        self.update_template(tpl);
+        let compact = height < 12;
+        tpl.set("compact", compact);
+        tpl.set("show_header", self.show_header && !compact);
+        let prefix = if self.selecting_model { 9 } else { 3 };
+        let available = usize::from(width.saturating_sub(prefix)).max(1);
+        let byte = self.cursor_byte();
+        let before = self.input[..byte].replace('\n', "↵");
+        let after = self.input[byte..].replace('\n', "↵");
+        let mut start = before.len();
+        let mut used = 0;
+        for (index, character) in before.char_indices().rev() {
+            let cells = Line::raw(character.to_string()).width();
+            if used + cells >= available {
+                break;
+            }
+            used += cells;
+            start = index;
+        }
+        let mut end = 0;
+        for (index, character) in after.char_indices() {
+            let cells = Line::raw(character.to_string()).width();
+            if used + cells >= available {
+                break;
+            }
+            used += cells;
+            end = index + character.len_utf8();
+        }
+        tpl.set("input_before", before[start..].to_string());
+        tpl.set("input_after", after[..end].to_string());
+
+        // Catalog/config rows have up to three display lines each. Window the
+        // existing rows around their selection, rather than clipping the choice.
+        for (key, row_height) in [
+            ("provider_rows", 3),
+            ("login_rows", 2),
+            ("config_rows", 2),
+            ("model_rows", 1),
+            ("slash_rows", 1),
+            ("file_rows", 1),
+        ] {
+            let rows = tpl.context().get_list_ref(key);
+            let limit = usize::from(height.saturating_sub(6)).max(1) / row_height;
+            let limit = limit.max(1);
+            let selected = rows
+                .iter()
+                .position(|row| row.get_bool("selected"))
+                .unwrap_or(0);
+            let start = selected.saturating_sub(limit / 2);
+            let visible = rows.iter().skip(start).take(limit).cloned().collect();
+            tpl.set(key, TemplateValue::List(visible));
+        }
+        for key in ["todo_rows", "active_plan_rows", "running_subagents"] {
+            let rows = tpl
+                .context()
+                .get_list_ref(key)
+                .iter()
+                .take(1)
+                .cloned()
+                .collect();
+            tpl.set(key, TemplateValue::List(rows));
         }
     }
 
@@ -1224,6 +1338,7 @@ impl App {
         tpl.set("slash_rows", TemplateValue::List(slash_rows));
         tpl.set("busy", self.busy);
         tpl.set("auto_scroll", self.auto_scroll);
+        tpl.set("scroll_offset", self.scroll_offset as i64);
         tpl.set("version", env!("CARGO_PKG_VERSION"));
         tpl.set("session_name", self.session_name.clone());
         tpl.set("show_header", self.show_header);
@@ -2809,6 +2924,11 @@ impl App {
     }
 
     pub(crate) fn take_scrollback(&mut self, width: usize) -> Vec<Line<'static>> {
+        // Keep a paused live response in place when its completion event arrives.
+        // Returning to follow mode commits it to the terminal's native history.
+        if !self.auto_scroll || width == 0 {
+            return Vec::new();
+        }
         let count = self
             .messages
             .iter()
@@ -3987,6 +4107,289 @@ mod tests {
         assert!(output.contains("$0.000"));
         assert!(output.contains("no-model · high"));
         assert!(output.contains("> "));
+    }
+
+    #[test]
+    fn live_tail_and_edit_caret_survive_compact_normal_and_wide_frames() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        for (width, height) in [(32, 8), (80, 12), (180, 12)] {
+            let mut app = App::new();
+            let draft = format!("{}tail界", "long draft ".repeat(80));
+            app.insert_at_cursor(&draft);
+            app.messages.push(ChatMessage {
+                role: "assistant".into(),
+                content: format!("{}live-tail", "earlier line\n".repeat(200)),
+                is_tool: false,
+                tool_name: String::new(),
+                tool_call_id: String::new(),
+                is_streaming: true,
+            });
+            let mut template = load_template(None).unwrap();
+            app.prepare_frame(&mut template, width, height);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let output = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(output.contains("live-tail"), "{width}x{height}: {output}");
+            assert!(output.contains("tail界"), "{width}x{height}: {output}");
+            assert!(output.contains("no-model"), "{width}x{height}: {output}");
+            assert_eq!(app.expanded_input(), draft);
+            app.cursor_to_start();
+            app.prepare_frame(&mut template, width, height);
+            assert!(template
+                .context()
+                .get_str("input_after")
+                .starts_with("long draft"));
+        }
+    }
+
+    #[test]
+    fn compact_command_window_keeps_last_selection_visible() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.input = "/".into();
+        app.cursor_to_end();
+        app.refresh_slash_suggestions();
+        app.slash_choice = app.slash_suggestions.len() - 1;
+        let expected = app.slash_suggestions.last().unwrap().clone();
+        let mut template = load_template(None).unwrap();
+        app.prepare_frame(&mut template, 40, 8);
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        terminal
+            .draw(|frame| {
+                template.draw_if_changed(frame, frame.area()).unwrap();
+            })
+            .unwrap();
+        let output = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(output.contains(&expected), "{output}");
+        assert!(output.contains("> /"), "{output}");
+    }
+
+    #[test]
+    fn unchanged_frame_repaints_after_resize_and_invalidation() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.insert_at_cursor("recoverable draft");
+        let mut template = load_template(None).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        for (width, height) in [(80, 12), (32, 8), (120, 12)] {
+            terminal.backend_mut().resize(width, height);
+            app.prepare_frame(&mut template, width, height);
+            template.invalidate();
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let output = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(
+                output.contains("recoverable draft"),
+                "{width}x{height}: {output}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_plan_keeps_decision_visible_while_paging_every_row() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.plan_prompt = true;
+        app.auto_scroll = false;
+        app.plan_rows = (0..24).map(|index| format!("step-{index:02}")).collect();
+        let mut template = load_template(None).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        let mut seen = String::new();
+        for _ in 0..24 {
+            app.prepare_frame(&mut template, 40, 8);
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let output = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(output.contains("y approve"), "{output}");
+            assert!(output.contains("n reject"), "{output}");
+            seen.push_str(&output);
+            app.scroll_live(1, 40, 8);
+        }
+        for index in 0..24 {
+            assert!(
+                seen.contains(&format!("step-{index:02}")),
+                "missing step {index}: {seen}"
+            );
+        }
+        app.resolve_plan(false);
+        assert!(app.auto_scroll);
+    }
+
+    #[test]
+    fn paused_completed_response_stays_visible_until_follow_resumes() {
+        let mut app = App::new();
+        app.messages.push(ChatMessage {
+            role: "assistant".into(),
+            content: "final response".into(),
+            is_tool: false,
+            tool_name: String::new(),
+            tool_call_id: String::new(),
+            is_streaming: false,
+        });
+        app.auto_scroll = false;
+        assert!(app.take_scrollback(80).is_empty());
+        assert_eq!(app.messages.len(), 1);
+        app.auto_scroll = true;
+        assert!(!app.take_scrollback(80).is_empty());
+        assert!(app.messages.is_empty());
+    }
+
+    #[test]
+    fn pasted_code_preserves_indentation_without_terminal_controls() {
+        let mut app = App::new();
+        app.paste("if ready:\r\n\trun()\u{1b}");
+        assert_eq!(app.expanded_input(), "if ready:\n    run()");
+    }
+
+    #[test]
+    #[ignore = "exports safe-demo cells; set TK_TUI_CAPTURE_DIR to an ignored artifact directory"]
+    fn export_terminal_cells() {
+        use crepuscularity_tui::ratatui::{
+            backend::TestBackend, Terminal, TerminalOptions, Viewport,
+        };
+
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("TK_TUI_CAPTURE_DIR").expect("TK_TUI_CAPTURE_DIR"),
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        for (scene, width, height) in [
+            ("default", 100, 24),
+            ("compact", 40, 8),
+            ("tool-role", 100, 24),
+            ("long-session", 120, 30),
+        ] {
+            let mut app = App::new();
+            app.project = "demo-project".into();
+            app.branch = "main".into();
+            app.model = "gpt-5.4".into();
+            app.input_history.clear();
+            if scene == "compact" {
+                app.insert_at_cursor("Review the diff before making changes");
+            } else if scene != "default" {
+                app.messages.push(ChatMessage {
+                    role: "user".into(),
+                    content: "Review the workspace and run the focused tests.".into(),
+                    is_tool: false,
+                    tool_name: String::new(),
+                    tool_call_id: String::new(),
+                    is_streaming: false,
+                });
+                for index in 0..if scene == "long-session" { 80 } else { 1 } {
+                    app.messages.push(ChatMessage {
+                        role: "tool".into(),
+                        content: format!("cargo test --lib · pass {} · 42 tests passed", index + 1),
+                        is_tool: true,
+                        tool_name: "bash".into(),
+                        tool_call_id: format!("demo-{index}"),
+                        is_streaming: false,
+                    });
+                }
+                app.messages.push(ChatMessage {
+                    role: "assistant".into(),
+                    content: "The focused tests passed. No files were changed.\n\nThe workspace is ready for review.".into(),
+                    is_tool: false,
+                    tool_name: String::new(),
+                    tool_call_id: String::new(),
+                    is_streaming: false,
+                });
+                app.insert_at_cursor("Show me the relevant diff");
+            }
+            let mut terminal = Terminal::with_options(
+                TestBackend::new(width, height),
+                TerminalOptions {
+                    viewport: Viewport::Inline(12),
+                },
+            )
+            .unwrap();
+            let scrollback = app.take_scrollback(width as usize);
+            for chunk in scrollback.chunks(1024) {
+                terminal
+                    .insert_before(chunk.len() as u16, |buffer| {
+                        for (index, line) in chunk.iter().enumerate() {
+                            buffer.set_line(0, index as u16, line, width);
+                        }
+                    })
+                    .unwrap();
+            }
+            let mut template = load_template(None).unwrap();
+            app.prepare_frame(&mut template, width, height.min(12));
+            // Fixture data only: do not export the machine's request totals.
+            template.set("usage", "0 req · 0 tok");
+            // Freeze only the blink phase, not the renderer or its styling.
+            template.set("cursor", "▌");
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let cells = |buffer: &crepuscularity_tui::ratatui::buffer::Buffer| {
+                buffer
+                    .content()
+                    .chunks(width as usize)
+                    .map(|row| {
+                        row.iter()
+                            .map(|cell| {
+                                serde_json::json!({
+                                    "symbol": cell.symbol(),
+                                    "fg": format!("{:?}", cell.fg),
+                                    "bg": format!("{:?}", cell.bg),
+                                    "modifier": format!("{:?}", cell.modifier),
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let capture = serde_json::json!({
+                "scene": scene, "width": width, "height": height,
+                "renderer": "crepuscularity-tui 0.4.24 e3ac4b1c414a16681cb2ed25aeb84df29298b6f3",
+                "rows": cells(terminal.backend().buffer()),
+                "scrollback": cells(terminal.backend().scrollback()),
+            });
+            std::fs::write(
+                dir.join(format!("{scene}.json")),
+                serde_json::to_vec_pretty(&capture).unwrap(),
+            )
+            .unwrap();
+        }
     }
 
     #[test]

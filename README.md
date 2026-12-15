@@ -10,6 +10,38 @@ telekinesis is the CLI + TUI host for the [rotary](https://github.com/softwareco
 OAuth login, pi-compatible JSONL v3 sessions, and an ACP JSON-RPC server over
 stdio.
 
+## Terminal UI
+
+The native inline TUI keeps completed output in your terminal's scrollback.
+Long drafts keep the edit cursor visible; narrow terminals use a compact status
+line. `PgUp` / `PgDn` page the live response, `Ctrl+End` follows new output again,
+and `Ctrl+L` redraws the screen.
+
+![Default inline TUI](docs/screenshots/tui-default.png)
+
+Safe-demo screenshots of actual TK renderer output, using fixture data and
+Crepuscularity TUI 0.4.24 at revision `e3ac4b1`. They are not live AI execution
+evidence: the displayed tool results and success text are fixture content.
+Colors use an xterm-style palette; your terminal's palette may differ.
+
+<details>
+<summary>Compact input, tool output and a longer session</summary>
+
+At 40 columns, long drafts show a horizontal window around the cursor without
+changing the submitted text:
+
+![Compact TUI with a long draft](docs/screenshots/tui-compact.png)
+
+Tool output stays visually distinct from the assistant's response:
+
+![Tool output and assistant response](docs/screenshots/tui-tool-role.png)
+
+Completed turns move into native terminal history above the inline prompt:
+
+![Long session with native scrollback](docs/screenshots/tui-long-session.png)
+
+</details>
+
 ## Quick Start
 
 ### 1. Install
@@ -71,7 +103,7 @@ Everything else is opt-in:
 Optional preferences enable [separate main/oracle/subagent models](docs/MODEL_MODE.md)
 and a [Pi JavaScript extension bridge](docs/PI_EXTENSIONS.md). The main agent's
 `oracle` tool includes current-session context. The extension bridge runs supported
-real Pi tools and permission hooks in a separately installed Bun runtime; it is
+real Pi tools, permission hooks and supported slash commands in a separately installed Bun runtime; it is
 not universal Pi compatibility. JavaScript starts only when the bridge is explicitly
 enabled; dependencies are never installed automatically. Extensions are trusted,
 unsandboxed code.

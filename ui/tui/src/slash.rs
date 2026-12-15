@@ -136,6 +136,109 @@ pub(crate) fn clean_search_text(value: &str, limit: usize) -> String {
     text
 }
 
+#[cfg(feature = "pi-compat")]
+pub(crate) fn is_reserved_command(name: &str) -> bool {
+    let slash = format!("/{name}");
+    crate::app::SLASH_COMMANDS
+        .iter()
+        .any(|(command, _)| *command == slash)
+        || matches!(name, "sessions" | "resume")
+}
+
+/// Returns true only for an extension command. Native commands always retain priority.
+#[cfg(feature = "pi-compat")]
+pub(crate) fn handle_extension_command(
+    app: &mut App,
+    input: &str,
+    agent: &Arc<Mutex<Agent>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    runtime: Option<&pi::extensions::ExtensionRuntime>,
+) -> bool {
+    let Some(runtime) = runtime else { return false };
+    let (command, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+    let Some(name) = command.strip_prefix('/') else {
+        return false;
+    };
+    if matches!(name, "commands" | "help") {
+        let filter = args.trim().trim_start_matches('/');
+        let descriptions: Vec<_> = runtime
+            .commands()
+            .iter()
+            .filter(|command| filter.is_empty() || command.name == filter)
+            .map(|command| format!("/{} — {} (Pi extension)", command.name, command.description))
+            .collect();
+        if !descriptions.is_empty() {
+            push_system_message(app, descriptions.join("\n"));
+            if !filter.is_empty() {
+                app.clear_input();
+                return true;
+            }
+        }
+        return false;
+    }
+    if is_reserved_command(name)
+        || !runtime
+            .commands()
+            .iter()
+            .any(|command| command.name == name)
+    {
+        return false;
+    }
+    app.clear_input();
+    app.slash_suggestions.clear();
+    let result = if app.busy || app.providers_connecting {
+        Err(anyhow::anyhow!(
+            "Pi commands require an idle, connected agent"
+        ))
+    } else {
+        match agent.try_lock() {
+            Ok(agent) => runtime.invoke_command(&agent, name, args),
+            Err(_) => Err(anyhow::anyhow!("Pi commands require an idle agent")),
+        }
+    };
+    match result {
+        Ok(effects) => {
+            if let Some(new_name) = &effects.session_name {
+                let saved = match &mut app.session {
+                    Some((session, dir)) => {
+                        session.append_session_name(new_name);
+                        // Metadata-only commands have no turn-end flush. Save now.
+                        session.save_jsonl(dir).map(|_| ())
+                    }
+                    None => Err(std::io::Error::other("no host session is available")),
+                };
+                if let Err(error) = saved {
+                    push_system_message(
+                        app,
+                        format!(
+                            "Pi /{name}: session name changed in memory but was not saved: {error}"
+                        ),
+                    );
+                    return true;
+                }
+            }
+            for notification in effects.notifications {
+                push_system_message(
+                    app,
+                    format!(
+                        "Pi {}: {}",
+                        notification.level,
+                        clean_search_text(&notification.message, 600)
+                    ),
+                );
+            }
+            if let Some(prompt) = effects.prompt {
+                // Reuse the normal host submission path, including oracle framing,
+                // native hooks, scope checks, approvals and cancellation.
+                app.input = prompt;
+                app.submit_prompt(agent, tx.clone());
+            }
+        }
+        Err(error) => push_system_message(app, format!("Pi /{name} failed: {error}")),
+    }
+    true
+}
+
 pub(crate) fn handle_slash_command(
     app: &mut App,
     cmd: &str,
@@ -368,9 +471,14 @@ pub(crate) fn handle_slash_command(
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_default();
+                        let display_name = session
+                            .as_ref()
+                            .and_then(|session| session.session_name())
+                            .unwrap_or_default();
                         let matches = query.is_empty()
                             || model.to_lowercase().contains(&query)
                             || name.to_lowercase().contains(&query)
+                            || display_name.to_lowercase().contains(&query)
                             || session.as_ref().is_some_and(|session| {
                                 session.entries.iter().any(|entry| {
                                     matches!(&entry.entry_type, PiEntryType::Message {
@@ -379,8 +487,13 @@ pub(crate) fn handle_slash_command(
                                 })
                             });
                         matches.then(|| {
+                            let title = if display_name.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {display_name}")
+                            };
                             format!(
-                                "  [{}] {stamp} · {model} · {count} messages · {name}",
+                                "  [{}] {stamp} · {model} · {count} messages{title} · {name}",
                                 index + 1
                             )
                         })
@@ -437,6 +550,8 @@ pub(crate) fn handle_slash_command(
                             }
                         }
                         *agent.messages.write() = session.messages();
+                        agent.session_handle().write().name =
+                            session.session_name().unwrap_or_default();
                         let todos = session.todos();
                         agent.set_todo_state(todos.clone());
                         app.todos = todos;
@@ -750,6 +865,70 @@ pub(crate) fn handle_slash_command(
                 app,
                 format!("Unknown command: {command}. Type /help for available commands."),
             );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "pi-compat"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_names_are_listed_searched_and_restored() {
+        const CHILD: &str = "TK_SESSION_NAMES_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "slash::tests::session_names_are_listed_searched_and_restored",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .current_dir(home.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = pi::pi_sessions_dir(&std::env::current_dir().unwrap());
+        let mut named = PiSession::new("/project", "named-model");
+        named.append_session_name("obsolete");
+        named.append_session_name("  Daily\nwork\u{1b}  ");
+        let named_path = named.save_jsonl(&dir).unwrap();
+        let mut other = PiSession::new("/project", "other-model");
+        let other_path = other.save_jsonl(&dir).unwrap();
+        let mut cleared = PiSession::new("/project", "cleared-model");
+        cleared.append_session_name("obsolete cleared name");
+        cleared.append_session_name("");
+        let cleared_path = cleared.save_jsonl(&dir).unwrap();
+        let mut app = App::new();
+        let agent = Arc::new(Mutex::new(Agent::new()));
+        agent.try_lock().unwrap().hooks = Some(rx4::HookRegistry::new());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        handle_slash_command(&mut app, "/sessions DAILY WORK", &agent, &tx);
+        let listing = &app.messages.last().unwrap().content;
+        assert!(listing.contains("Daily work"));
+        assert!(listing.contains("named-model"));
+        assert!(!listing.contains("other-model"));
+        assert!(!listing.contains("\u{1b}"));
+        handle_slash_command(&mut app, "/sessions obsolete", &agent, &tx);
+        assert_eq!(
+            app.messages.last().unwrap().content,
+            "No matching sessions."
+        );
+        for (path, expected) in [
+            (named_path, "Daily work"),
+            (other_path, ""),
+            (cleared_path, ""),
+        ] {
+            let files = session_files();
+            let index = files.iter().position(|file| *file == path).unwrap() + 1;
+            handle_slash_command(&mut app, &format!("/resume {index}"), &agent, &tx);
+            let locked = agent.try_lock().unwrap();
+            assert_eq!(locked.session_handle().read().name, expected);
+            assert!(locked.hooks.is_some());
         }
     }
 }
