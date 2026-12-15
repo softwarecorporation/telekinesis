@@ -161,7 +161,7 @@ fn run(parsed: ExecArgs, short: bool) -> anyhow::Result<()> {
         .build()?;
     let providers = setup_providers(&rt);
     let plugins = crate::host::load_prefs().plugins;
-    let model_mode = plugins.resolve(&providers)?;
+    let mut model_mode = plugins.resolve(&providers)?;
     let mode_main = model_mode.main.as_ref().filter(|_| {
         parsed.provider.is_none() && parsed.model.is_none() && requested_provider(None).is_none()
     });
@@ -191,7 +191,8 @@ fn run(parsed: ExecArgs, short: bool) -> anyhow::Result<()> {
 
     let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let configured_id = configured.id.clone();
-    let model = parsed
+    let pinned = parsed.model.is_some() || mode_main.is_some();
+    let mut model = parsed
         .model
         .as_deref()
         .map(
@@ -201,6 +202,9 @@ fn run(parsed: ExecArgs, short: bool) -> anyhow::Result<()> {
             },
         )
         .unwrap_or_else(|| mode_main.map(|m| m.model.clone()).unwrap_or(default_model));
+    if plugins.roles_enabled() {
+        model_mode.discover_defaults(&rt, &configured, &mut model, pinned);
+    }
     let effort = resolve_exec_effort(parsed.effort.as_deref());
     let (mut agent, subagent_manager) = build_agent(
         Some(configured.client),

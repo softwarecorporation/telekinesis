@@ -600,6 +600,7 @@ pub(crate) struct App {
     pub(crate) active_plan: Vec<String>,
     pub(crate) approval_mode: Option<ApprovalMode>,
     pub(crate) usage: crate::model_mode::UsageLedger,
+    pub(crate) separate_child_model: bool,
     #[cfg(feature = "pi-compat")]
     pub(crate) pi_command: Option<crate::slash::PendingExtensionCommand>,
     #[cfg(feature = "pi-compat")]
@@ -735,6 +736,7 @@ impl App {
             active_plan: Vec::new(),
             approval_mode: None,
             usage: crate::model_mode::UsageLedger::default(),
+            separate_child_model: false,
             #[cfg(feature = "pi-compat")]
             pi_command: None,
             #[cfg(feature = "pi-compat")]
@@ -2679,9 +2681,7 @@ impl App {
         self.set_model(model.id.clone());
         self.selecting_model = false;
         self.clear_input();
-        let inherit_child = !host::load_prefs()
-            .plugins
-            .has_subagent_model(&self.providers);
+        let inherit_child = !self.separate_child_model;
         if let Some(agent) = &self.agent {
             if let Ok(mut agent) = agent.try_lock() {
                 agent.set_provider(self.usage.provider(provider.client.clone(), "main"));
@@ -2768,9 +2768,7 @@ impl App {
         }
         self.model_provider = Some(provider.id.clone());
         self.set_model(choice.id.clone());
-        let inherit_child = !host::load_prefs()
-            .plugins
-            .has_subagent_model(&self.providers);
+        let inherit_child = !self.separate_child_model;
         if let Some(agent) = &self.agent {
             if let Ok(mut agent) = agent.try_lock() {
                 agent.set_provider(self.usage.provider(provider.client.clone(), "main"));

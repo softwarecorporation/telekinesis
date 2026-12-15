@@ -7,14 +7,28 @@ SDK do not apply these role preferences.
 
 ## Defaults and overrides
 
-With a configured OpenAI or Codex provider, fresh main sessions default to
-`gpt-6.1-sol`, the oracle to `gpt-6.3-astra`, and subagents to `gpt-6-luna`.
-Saved model selections, resumed sessions, explicit role settings, and command
-overrides retain their existing precedence. These defaults do not start a
-provider or supply credentials. Without a configured OpenAI or Codex provider,
-the host retains its existing provider selection and does not add GPT roles.
-Account availability still governs which models can run; the live account
-listing replaces the offline picker fallback.
+TK asks the selected provider which models your account can use. It compares
+versions numerically within each role, so `6.10` ranks above `6.9`. It keeps
+your saved or resumed main model and fills only roles you haven't pinned.
+
+| Provider | Main | Oracle | Subagents |
+|---|---|---|---|
+| OpenAI and Codex | Sol | Astra | Luna |
+| Anthropic | Sonnet | Opus or Fable | Haiku |
+| xAI | Grok | Grok | Fast or Mini |
+| Z.ai | GLM | GLM | Flash |
+| Google | Flash | Pro | Flash Lite |
+
+If a tier is missing, roles can share a listed model. TK skips specialized
+variants and uses available models.dev metadata to exclude non-chat and
+non-tool models and break ties by output price. These tiers estimate capability,
+not parameter counts. Public metadata cannot add a model to an account listing.
+
+TK caches the three selected IDs for one hour per endpoint and credential.
+Discovery has a 1.5-second startup budget. If the listing fails, OpenAI and
+Codex fall back to `gpt-6.1-sol`, `gpt-6.3-astra`, and `gpt-6-luna`. Other
+providers keep their configured main default and normal child behavior.
+To follow new versions, leave roles unset. The example below pins versions.
 
 Configure and authenticate the providers first using the normal Telekinesis
 provider setup. To override roles, merge this example into
@@ -48,11 +62,8 @@ Invalid roles fail at startup, even if an exec flag overrides `main`.
 
 - `main` is one shared main/worker role for the foreground agent. There is no
   separate `worker` setting. If `main` is absent, normal model selection applies.
-- `oracle` registers the `oracle` tool with its own provider and model. If this
-  role is absent, the configured OpenAI/Codex provider supplies the default.
-- `subagents` sets the provider and model on the existing subagent manager. If
-  absent, the configured OpenAI/Codex provider supplies the default. Without
-  that provider, subagents retain the normal host configuration.
+- `oracle` registers the `oracle` tool with its own provider and model.
+- `subagents` sets the provider and model on the existing subagent manager.
 
 In `tk exec`, an explicit `--provider` or `--model` bypasses the configured
 `main` pair. A nonempty `TK_PROVIDER` also bypasses it. Oracle and subagent

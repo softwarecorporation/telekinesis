@@ -7,6 +7,8 @@ use crate::opencode_go;
 use crate::provider_catalog;
 use crate::providers::{ZAI_DEFAULT_MODEL, ZAI_MODELS};
 
+pub(crate) mod roles;
+
 pub(crate) const GPT_5_CONTEXT_WINDOW: usize = 1_050_000;
 
 // Verified against models.dev/api.json, 2026-12-15. Live account listings
@@ -314,7 +316,7 @@ fn models_client() -> Option<reqwest::Client> {
 
 /// Fetch one provider's live `/models` listing. A provider that fails, times
 /// out, or answers in an unexpected shape contributes nothing.
-pub(crate) async fn fetch_live_models(target: LiveModelsTarget) -> (String, Vec<ModelInfo>) {
+async fn live_entries(target: LiveModelsTarget) -> (String, Vec<serde_json::Value>) {
     let LiveModelsTarget {
         provider,
         url,
@@ -352,6 +354,11 @@ pub(crate) async fn fetch_live_models(target: LiveModelsTarget) -> (String, Vec<
     .ok()
     .flatten()
     .unwrap_or_default();
+    (provider, entries)
+}
+
+pub(crate) async fn fetch_live_models(target: LiveModelsTarget) -> (String, Vec<ModelInfo>) {
+    let (provider, entries) = live_entries(target).await;
     let known: Vec<_> = entries
         .iter()
         .filter_map(|entry| Some((provider.clone(), entry.get("id")?.as_str()?.to_string())))
@@ -591,6 +598,8 @@ const MODELS_DEV_STALE: u64 = 7 * 24 * MODELS_DEV_TTL;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct ModelsDevModel {
+    #[serde(default)]
+    output_price: Option<f64>,
     #[serde(default = "default_callable_text")]
     callable_text: bool,
     #[serde(default)]
@@ -726,6 +735,22 @@ struct ModelsDevCache {
     provider: ModelsDevProvider,
 }
 
+fn read_public_cache(provider: &str) -> Option<ModelsDevCache> {
+    let path = dirs::cache_dir()?
+        .join("telekinesis/models-dev-source-v2")
+        .join(format!("{provider}.json"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    read_snapshot(&path, now)
+}
+
+fn read_snapshot(path: &std::path::Path, now: u64) -> Option<ModelsDevCache> {
+    let cache: ModelsDevCache = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (now.checked_sub(cache.fetched_at)? <= MODELS_DEV_STALE).then_some(cache)
+}
+
 async fn cached_models_dev_provider(provider: &str) -> Option<ModelsDevProvider> {
     let client = models_client()?;
     let cache_dir = dirs::cache_dir().map(|dir| dir.join("telekinesis/models-dev-source-v2"));
@@ -766,11 +791,7 @@ where
         return None;
     }
     let path = cache_dir.map(|dir| dir.join(format!("{provider}.json")));
-    let cached = path
-        .as_ref()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<ModelsDevCache>(&bytes).ok())
-        .filter(|cache| cache.fetched_at <= now && now - cache.fetched_at <= MODELS_DEV_STALE);
+    let cached = path.as_deref().and_then(|path| read_snapshot(path, now));
     if cached
         .as_ref()
         .is_some_and(|cache| now - cache.fetched_at < MODELS_DEV_TTL)
@@ -925,6 +946,14 @@ fn merge_models_dev(base: &mut toml::Value, child: &toml::Value) {
 
 fn source_model_metadata(value: &toml::Value) -> Option<ModelsDevModel> {
     let mut model: ModelsDevModel = value.clone().try_into().ok()?;
+    model.output_price = value
+        .get("cost")
+        .and_then(|cost| cost.get("text")?.get("output")?.get("price"))
+        .and_then(|price| {
+            price
+                .as_float()
+                .or_else(|| price.as_integer().map(|n| n as f64))
+        });
     model.callable_text = value
         .get("type")
         .and_then(toml::Value::as_str)

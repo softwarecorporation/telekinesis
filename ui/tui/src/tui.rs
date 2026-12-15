@@ -389,8 +389,9 @@ fn run_tui_with_prompt(
     // Persisted preferences are the source of truth for model/scope/effort;
     // they win over the per-session resume so changes stick across restarts.
     let prefs = load_prefs();
-    let model_mode = prefs.plugins.resolve(&providers)?;
+    let mut model_mode = prefs.plugins.resolve(&providers)?;
     let preferred_model = prefs.model.clone().or(resumed_model);
+    let mut pinned = preferred_model.is_some() || model_mode.main.is_some();
     let effort = prompt_args
         .as_ref()
         .and_then(|args| args.effort.clone())
@@ -459,7 +460,12 @@ fn run_tui_with_prompt(
                 )
                 .unwrap_or(default_model);
             provider = configured.client;
+            pinned = args.model.is_some();
         }
+    }
+
+    if prefs.plugins.roles_enabled() {
+        model_mode.discover_defaults(&rt, &providers[preferred_provider].0, &mut model, pinned);
     }
 
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AppEvent>();
@@ -602,6 +608,7 @@ fn run_tui_with_prompt(
     approval_mode.set_bypass(start_in_bypass);
     app.approval_mode = Some(approval_mode);
     app.usage = model_mode.usage.clone();
+    app.separate_child_model = model_mode.has_subagent_model();
     app.subagent_manager = Some(subagent_manager);
     app.prefs_enabled = true;
     #[cfg(feature = "pi-compat")]

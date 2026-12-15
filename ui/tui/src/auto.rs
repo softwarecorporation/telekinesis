@@ -133,6 +133,9 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
     .ok_or_else(|| {
         anyhow::anyhow!("requested provider is not configured; run tk login <provider>")
     })?;
+    if args.model.is_none() && prefs.plugins.roles_enabled() {
+        args.model = crate::models::roles::defaults(&rt, &provider.id).map(|roles| roles.main);
+    }
     let selected = args.model.as_deref().unwrap_or(&default_model);
     let model = crate::provider_catalog::by_id(&provider.id)
         .map(|spec| crate::provider_catalog::normalize_model(spec, selected))

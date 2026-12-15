@@ -79,17 +79,6 @@ impl Plugins {
             return Ok(ResolvedMode::default());
         }
         let mode = self.model_mode.as_ref();
-        let default_provider = providers
-            .iter()
-            .find(|(provider, _)| matches!(provider.id.as_str(), "openai-codex" | "openai"));
-        let default_target = |model: &str| {
-            default_provider.map(|(provider, _)| ModelTarget {
-                provider: provider.id.clone(),
-                model: model.into(),
-            })
-        };
-        let oracle = default_target(DEFAULT_ORACLE_MODEL);
-        let subagents = default_target(DEFAULT_SUBAGENT_MODEL);
         let resolve = |role: &str, target: Option<&ModelTarget>| {
             target
                 .map(|target| {
@@ -119,30 +108,14 @@ impl Plugins {
         };
         Ok(ResolvedMode {
             main: resolve("main", mode.and_then(|mode| mode.main.as_ref()))?,
-            oracle: resolve(
-                "oracle",
-                mode.and_then(|mode| mode.oracle.as_ref())
-                    .or(oracle.as_ref()),
-            )?,
-            subagents: resolve(
-                "subagents",
-                mode.and_then(|mode| mode.subagents.as_ref())
-                    .or(subagents.as_ref()),
-            )?,
+            oracle: resolve("oracle", mode.and_then(|mode| mode.oracle.as_ref()))?,
+            subagents: resolve("subagents", mode.and_then(|mode| mode.subagents.as_ref()))?,
             usage: UsageLedger::default(),
         })
     }
 
-    pub(crate) fn has_subagent_model(&self, providers: &[ConfiguredProvider]) -> bool {
-        if self.model_mode.as_ref().is_some_and(|mode| !mode.enabled) {
-            return false;
-        }
-        self.model_mode
-            .as_ref()
-            .is_some_and(|mode| mode.subagents.is_some())
-            || providers
-                .iter()
-                .any(|provider| matches!(provider.id.as_str(), "openai-codex" | "openai"))
+    pub(crate) fn roles_enabled(&self) -> bool {
+        self.model_mode.as_ref().is_none_or(|mode| mode.enabled)
     }
 
     #[cfg(feature = "pi-compat")]
@@ -171,6 +144,41 @@ impl Plugins {
 }
 
 impl ResolvedMode {
+    pub(crate) fn discover_defaults(
+        &mut self,
+        rt: &tokio::runtime::Runtime,
+        provider: &ConfiguredProvider,
+        model: &mut String,
+        pinned: bool,
+    ) {
+        if pinned && self.oracle.is_some() && self.subagents.is_some() {
+            return;
+        }
+        if let Some(roles) = crate::models::roles::defaults(rt, &provider.id) {
+            self.fill_defaults(provider, &roles);
+            if !pinned {
+                *model = roles.main;
+            }
+        }
+    }
+
+    fn fill_defaults(
+        &mut self,
+        provider: &ConfiguredProvider,
+        roles: &crate::models::roles::Roles,
+    ) {
+        let target = |model: &str| ResolvedTarget {
+            provider: provider.clone(),
+            model: model.to_owned(),
+        };
+        self.oracle.get_or_insert_with(|| target(&roles.oracle));
+        self.subagents.get_or_insert_with(|| target(&roles.child));
+    }
+
+    pub(crate) fn has_subagent_model(&self) -> bool {
+        self.subagents.is_some()
+    }
+
     pub(crate) fn install(&self, agent: &mut rx4::Agent, manager: &Arc<Mutex<SubagentManager>>) {
         let main_provider = agent.provider.clone();
         if let Some(provider) = main_provider.clone() {
@@ -613,11 +621,17 @@ mod tests {
         };
         let providers = [(provider.clone(), DEFAULT_MAIN_MODEL.into())];
         let plugins = Plugins::default();
-        let mode = plugins.resolve(&providers).unwrap();
+        let mut mode = plugins.resolve(&providers).unwrap();
+        let roles = crate::models::roles::Roles {
+            main: DEFAULT_MAIN_MODEL.into(),
+            oracle: DEFAULT_ORACLE_MODEL.into(),
+            child: DEFAULT_SUBAGENT_MODEL.into(),
+        };
+        mode.fill_defaults(&provider, &roles);
         assert!(mode.main.is_none(), "normal saved main selection must win");
+        assert!(mode.has_subagent_model());
         assert_eq!(mode.oracle.unwrap().model, "gpt-6.3-astra");
         assert_eq!(mode.subagents.unwrap().model, "gpt-6-luna");
-        assert!(plugins.has_subagent_model(std::slice::from_ref(&provider)));
 
         let explicit: Plugins = serde_json::from_value(serde_json::json!({
             "model_mode": {"enabled":true,
@@ -625,7 +639,8 @@ mod tests {
                 "subagents":{"provider":"openai","model":"chosen-child"}}
         }))
         .unwrap();
-        let mode = explicit.resolve(&providers).unwrap();
+        let mut mode = explicit.resolve(&providers).unwrap();
+        mode.fill_defaults(&provider, &roles);
         assert_eq!(mode.oracle.unwrap().model, "chosen-oracle");
         assert_eq!(mode.subagents.unwrap().model, "chosen-child");
 
@@ -636,7 +651,7 @@ mod tests {
         let mode = disabled.resolve(&providers).unwrap();
         assert!(mode.oracle.is_none());
         assert!(mode.subagents.is_none());
-        assert!(!disabled.has_subagent_model(&[provider]));
+        assert!(!disabled.roles_enabled());
         let mode = plugins.resolve(&[]).unwrap();
         assert!(mode.oracle.is_none());
         assert!(mode.subagents.is_none());
