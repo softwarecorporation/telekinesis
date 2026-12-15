@@ -1,54 +1,65 @@
 # Configure model roles
 
-`model_mode` is an opt-in native module for the TUI and `tk exec`. It uses the
+`model_mode` is a native module for the TUI and `tk exec`. It uses the
 existing preferences, configured providers, and tool registry. It is not Pi
 JavaScript plugin compatibility or a general plugin loader. ACP and the embed
 SDK do not apply these role preferences.
 
-## Enable model_mode
+## Defaults and overrides
+
+With a configured OpenAI or Codex provider, fresh main sessions default to
+`gpt-6.1-sol`, the oracle to `gpt-6.3-astra`, and subagents to `gpt-6-luna`.
+Saved model selections, resumed sessions, explicit role settings, and command
+overrides retain their existing precedence. These defaults do not start a
+provider or supply credentials. Without a configured OpenAI or Codex provider,
+the host retains its existing provider selection and does not add GPT roles.
+Account availability still governs which models can run; the live account
+listing replaces the offline picker fallback.
 
 Configure and authenticate the providers first using the normal Telekinesis
-provider setup. Then merge this example into `~/.telekinesis/prefs.json`, keeping
-your other preferences. Replace the provider and model values with ones you use.
+provider setup. To override roles, merge this example into
+`~/.telekinesis/prefs.json`, keeping your other preferences. Replace the provider
+and model values with ones you use.
 
 ```json
 {
 	"plugins": {
 		"model_mode": {
 			"enabled": true,
-			"main": { "provider": "openai", "model": "gpt-5.5" },
-			"oracle": { "provider": "openai", "model": "gpt-5.5" },
-			"subagents": { "provider": "openai", "model": "gpt-5.5" }
+			"main": { "provider": "openai", "model": "gpt-6.1-sol" },
+			"oracle": { "provider": "openai", "model": "gpt-6.3-astra" },
+			"subagents": { "provider": "openai", "model": "gpt-6-luna" }
 		}
 	}
 }
 ```
 
 Start `tk` or `tk exec "Explain this project"` after saving the file. The example
-uses one provider and model for all roles, but each role accepts its own
+uses one provider with distinct models, but each role accepts its own
 `provider` and `model` pair, including a different provider.
 
-`enabled` defaults to `false`. Omit `model_mode` or set `enabled` to `false` to
-disable it. Disabled role settings do not require provider credentials. When
-enabled, every supplied role must name a configured provider and a nonempty
-model. Invalid roles fail at startup, even if an exec flag overrides `main`.
-Model availability still depends on the provider.
+Omitting `model_mode` uses the defaults above. Set `enabled` to `false` to
+disable the role module; disabled role settings do not require credentials.
+When supplying a `model_mode` object, set `enabled` to `true` to enable it.
+Every supplied role must name a configured provider and a nonempty model.
+Invalid roles fail at startup, even if an exec flag overrides `main`.
 
 ## Select the main and subagent models
 
 - `main` is one shared main/worker role for the foreground agent. There is no
   separate `worker` setting. If `main` is absent, normal model selection applies.
 - `oracle` registers the `oracle` tool with its own provider and model. If this
-  role is absent, the module does not register that tool.
+  role is absent, the configured OpenAI/Codex provider supplies the default.
 - `subagents` sets the provider and model on the existing subagent manager. If
-  absent, subagents retain the normal host configuration.
+  absent, the configured OpenAI/Codex provider supplies the default. Without
+  that provider, subagents retain the normal host configuration.
 
 In `tk exec`, an explicit `--provider` or `--model` bypasses the configured
 `main` pair. A nonempty `TK_PROVIDER` also bypasses it. Oracle and subagent
 settings still apply. For example:
 
 ```sh
-tk exec --provider openai --model gpt-5.5 "Review this change"
+tk exec --provider openai --model gpt-6.1-sol "Review this change"
 ```
 
 In the TUI, use `/model` to select the main model. The host persists the selected
@@ -79,15 +90,17 @@ tool requests are excluded from the evidence. The newest 64 KiB are retained; lo
 that older context was truncated. The question is always supplied in full.
 Shared tools read the executing agent's history, not a captured parent session.
 Workspace files are available only when their contents have entered the
-conversation, for example through a read tool. The oracle has no tools and
-cannot inspect paths or change files. The call times out after 120 seconds.
-Provider failures, empty answers, and attempted tool calls return tool errors.
-Nonempty model text is advice, not a verified answer: check its relevance and
-evidence before using it. The host does not guarantee factual accuracy or enforce
-a question's requested prose format.
+conversation, for example through a read tool. The oracle has only a structured
+answer channel and cannot inspect paths or change files. The call times out
+after 120 seconds. The host unwraps the answer text, validates cited evidence
+IDs against supplied records, rejects claimed actions, and returns `MISSING`
+when the oracle reports missing evidence. Invalid responses return tool errors.
+This validation does not guarantee factual accuracy or enforce a question's
+requested prose format; check relevance and evidence before using the advice.
 
-Nested oracle usage is not included in the parent agent's usage or cost totals.
-Provider billing still applies.
+The process-local usage ledger includes main, oracle, and child calls. Provider
+billing still applies; missing price metadata is reported as unknown rather
+than free. The ledger does not reconstruct prior-process usage on resume.
 
 ## Pi extensions and Markdown skills
 

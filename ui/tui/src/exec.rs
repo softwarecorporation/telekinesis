@@ -89,11 +89,11 @@ pub fn is_transient_provider_error(message: &str) -> bool {
         || lower.contains("http 429")
 }
 
-fn exec_failure(json: bool, message: &str) -> ! {
+fn exec_failure(json: bool, message: &str, usage: Option<serde_json::Value>) -> ! {
     if json {
         println!(
             "{}",
-            serde_json::json!({ "ok": false, "text": "", "error": message })
+            serde_json::json!({ "ok": false, "text": "", "error": message, "usage": usage })
         );
     }
     eprintln!("error: {message}");
@@ -101,6 +101,14 @@ fn exec_failure(json: bool, message: &str) -> ! {
 }
 
 pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
+    run(parsed, false)
+}
+
+pub(crate) fn run_short(parsed: ExecArgs) -> anyhow::Result<()> {
+    run(parsed, true)
+}
+
+fn run(parsed: ExecArgs, short: bool) -> anyhow::Result<()> {
     if parsed.help {
         exec_help();
         return Ok(());
@@ -117,6 +125,7 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
             exec_failure(
                 json,
                 &format!("cannot use --cwd {}: {error}", dir.display()),
+                None,
             );
         }
     }
@@ -125,18 +134,26 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         Some(prompt) => prompt,
         None => {
             if stdin().is_terminal() {
-                exec_failure(json, "no prompt given; pass one as an argument or on stdin");
+                exec_failure(
+                    json,
+                    "no prompt given; pass one as an argument or on stdin",
+                    None,
+                );
             }
             let mut buffer = String::new();
             if let Err(error) = stdin().read_to_string(&mut buffer) {
-                exec_failure(json, &format!("cannot read prompt from stdin: {error}"));
+                exec_failure(
+                    json,
+                    &format!("cannot read prompt from stdin: {error}"),
+                    None,
+                );
             }
             buffer
         }
     };
     let prompt = prompt.trim().to_string();
     if prompt.is_empty() {
-        exec_failure(json, "empty prompt");
+        exec_failure(json, "empty prompt", None);
     }
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -159,6 +176,7 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         exec_failure(
             json,
             &missing_provider_message(parsed.provider.as_deref(), parsed.model.as_deref()),
+            None,
         );
     };
     let mcp = if parsed.mcp {
@@ -195,6 +213,9 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
     model_mode.install(&mut agent, &subagent_manager);
     #[cfg(feature = "pi-compat")]
     let pi_extensions = plugins.install_extensions(&mut agent, &subagent_manager)?;
+    if short {
+        crate::auto::install_questions(&mut agent);
+    }
     if parsed.no_yolo {
         agent.set_approver(Arc::new(rx4::permissions::AlwaysDeny));
     } else {
@@ -218,6 +239,9 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
     }
 
     agent.subscribe(move |event: &Rx4Event| {
+        if short && !matches!(event, Rx4Event::Error(_)) {
+            return;
+        }
         if let Some(surface) = event.host_surface() {
             eprintln!("· {}", cli_line(&surface));
             return;
@@ -230,13 +254,15 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         }
     });
 
-    eprintln!(
-        "· {} / {} / {} in {}",
-        configured.name,
-        model,
-        effort,
-        workspace.display()
-    );
+    if !short {
+        eprintln!(
+            "· {} / {} / {} in {}",
+            configured.name,
+            model,
+            effort,
+            workspace.display()
+        );
+    }
 
     sync_prewalk_model(&mut agent);
     let tail_from = session_jsonl_len(&workspace);
@@ -252,7 +278,7 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         runtime.shutdown()?;
     }
     if let Err(error) = result {
-        exec_failure(json, &error.to_string());
+        exec_failure(json, &error.to_string(), Some(model_mode.usage.snapshot()));
     }
 
     let text = agent
@@ -269,7 +295,8 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
     if json {
         println!(
             "{}",
-            serde_json::json!({ "ok": true, "text": text, "error": serde_json::Value::Null })
+            serde_json::json!({ "ok": true, "text": text, "error": serde_json::Value::Null,
+                "usage": model_mode.usage.snapshot() })
         );
     } else {
         println!("{text}");

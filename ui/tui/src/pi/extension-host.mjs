@@ -93,18 +93,45 @@ const api = strict("ExtensionAPI", {
   },
 });
 
+let uiReply;
+function dialog(snapshot, kind, title, extra = {}) {
+  if (!snapshot.hasUI) capability(`ui.${kind}: no interactive host`);
+  if (typeof title !== "string" || title.length > 4000) throw new Error("UI title exceeds 4000 characters");
+  if (uiReply) throw new Error("Only one Pi dialog may be open");
+  return new Promise(resolve => {
+    uiReply = resolve;
+    output(JSON.stringify({ ui: { kind, title, ...extra } }) + "\n");
+  });
+}
+
 function context(snapshot, command = false) {
   const values = {
     cwd: snapshot.cwd,
     mode: "rpc",
-    hasUI: false,
-    ui: strict("ExtensionContext.ui", command ? {
-      notify(message, type = "info") {
-        if (!commandState) capability("ui.notify outside command context");
-        if (typeof message !== "string" || !["info", "warning", "error"].includes(type)) throw new Error("Invalid notification");
-        commandState.effects.notifications.push({ message, type });
+    hasUI: Boolean(snapshot.hasUI),
+    ui: strict("ExtensionContext.ui", {
+      async select(title, options, config) {
+        if (config !== undefined) capability("ui.select options");
+        if (!Array.isArray(options) || options.length < 1 || options.length > 100 || options.some(x => typeof x !== "string" || x.length > 1000)) throw new Error("select requires 1..100 bounded strings");
+        return (await dialog(snapshot, "select", title, { options })) ?? undefined;
       },
-    } : {}),
+      async confirm(title, message, config) {
+        if (config !== undefined) capability("ui.confirm options");
+        if (typeof message !== "string" || message.length > 4000) throw new Error("Invalid confirmation message");
+        return Boolean(await dialog(snapshot, "confirm", title, { message }));
+      },
+      async input(title, placeholder, config) {
+        if (config !== undefined) capability("ui.input options");
+        if (placeholder !== undefined && (typeof placeholder !== "string" || placeholder.length > 1000)) throw new Error("Invalid placeholder");
+        return (await dialog(snapshot, "input", title, { placeholder })) ?? undefined;
+      },
+      notify(message, type = "info") {
+        if (typeof message !== "string" || message.length > 4000 || !["info", "warning", "error"].includes(type)) throw new Error("Invalid notification");
+        if (commandState) commandState.effects.notifications.push({ message, type });
+        else if (snapshot.hasUI) output(JSON.stringify({ ui: { kind: "notify", title: message, level: type } }) + "\n");
+        else capability("ui.notify: no interactive host");
+      },
+    }),
     sessionManager: strict("sessionManager", {
       getSessionId: () => snapshot.sessionId ?? capability("sessionManager.getSessionId in tool context"),
       getSessionName: () => snapshot.sessionName ?? capability("sessionManager.getSessionName in tool context"),
@@ -184,7 +211,20 @@ async function dispatch(request) {
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-for await (const line of lines) {
+let serial = Promise.resolve();
+lines.on("line", (line) => {
+  // Responses must be readable while an extension awaits its dialog.
+  try {
+    if (Buffer.byteLength(line) > MAX) throw new Error("Pi IPC request exceeds 1 MiB");
+    const request = JSON.parse(line);
+    if (request.op === "ui_result") {
+      const reply = uiReply;
+      uiReply = undefined;
+      reply?.(request.value);
+      return;
+    }
+  } catch { /* dispatch below produces the protocol error */ }
+  serial = serial.then(async () => {
   let response;
   try {
     if (Buffer.byteLength(line) > MAX) throw new Error("Pi IPC request exceeds 1 MiB");
@@ -195,4 +235,5 @@ for await (const line of lines) {
   let encoded = JSON.stringify(response);
   if (Buffer.byteLength(encoded) > MAX) encoded = JSON.stringify({ ok: false, error: "Pi IPC response exceeds 1 MiB" });
   output(encoded + "\n");
-}
+  });
+});
