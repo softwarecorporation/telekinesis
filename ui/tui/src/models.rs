@@ -9,6 +9,14 @@ use crate::providers::{ZAI_DEFAULT_MODEL, ZAI_MODELS};
 
 pub(crate) const GPT_5_CONTEXT_WINDOW: usize = 1_050_000;
 
+// Verified against models.dev/api.json, 2026-12-15. Live account listings
+// remain authoritative for availability and can replace this fallback metadata.
+const DEFAULT_OPENAI_MODELS: [&str; 3] = [
+    crate::model_mode::DEFAULT_MAIN_MODEL,
+    crate::model_mode::DEFAULT_ORACLE_MODEL,
+    crate::model_mode::DEFAULT_SUBAGENT_MODEL,
+];
+
 /// pi 0.83.0 `openai-codex.json` — models beyond rs_ai_oauth's
 /// `CHATGPT_CODEX_MODELS`, completing the exact ChatGPT Codex catalog:
 /// gpt-5.3-codex-spark, gpt-5.4, gpt-5.4-mini, gpt-5.5, gpt-5.6-luna,
@@ -82,6 +90,7 @@ pub(crate) fn offline_codex_models() -> impl Iterator<Item = &'static str> {
     rs_ai_oauth::codex::CHATGPT_CODEX_MODELS
         .iter()
         .chain(PI_CODEX_GPT56.iter())
+        .chain(DEFAULT_OPENAI_MODELS.iter())
         .copied()
         .filter(|id| !CODEX_UNSUPPORTED_ON_CHATGPT.contains(id))
 }
@@ -142,6 +151,9 @@ pub(crate) const PI_OPENAI_GPT5: [&str; 21] = [
 ];
 
 pub(crate) fn context_window_for_model(model: &str) -> usize {
+    if DEFAULT_OPENAI_MODELS.contains(&model.rsplit('/').next().unwrap_or(model)) {
+        return 1_050_000;
+    }
     // pi 0.83.0 context windows for models outside rx4's registry; newer
     // models synced from the models.dev snapshot (2026-08).
     if model.starts_with("gpt-5.5") || model.starts_with("gpt-5.6") {
@@ -209,6 +221,14 @@ fn context_from_family(lower: &str) -> usize {
 }
 
 pub(crate) fn host_model_info(provider: &str, id: &str) -> ModelInfo {
+    if DEFAULT_OPENAI_MODELS.contains(&id.rsplit('/').next().unwrap_or(id)) {
+        let mut info = ModelInfo::new(provider, id, 1_050_000, 128_000);
+        info.supports_tools = true;
+        info.supports_vision = true;
+        info.supports_reasoning = true;
+        info.supports_reasoning_effort = true;
+        return info;
+    }
     let mut info = ModelInfo::new(provider, id, context_window_for_model(id), 8_192);
     info.supports_tools = true;
     info.supports_reasoning = id.contains("reason")
@@ -1050,7 +1070,7 @@ pub(crate) fn initial_model_registry(providers: &[(ConfiguredProvider, String)])
             }
         }
         if provider.id == "openai" {
-            for id in PI_OPENAI_GPT5 {
+            for id in PI_OPENAI_GPT5.into_iter().chain(DEFAULT_OPENAI_MODELS) {
                 registry.register(host_model_info(&provider.id, id));
             }
         }
@@ -1729,6 +1749,13 @@ tools = { supported = true }
         assert!(!ids.contains(&"gpt-5.3-codex-spark"));
         assert!(ids.contains(&"gpt-5.5"));
         assert!(ids.contains(&"gpt-5.6-luna"));
+        for id in DEFAULT_OPENAI_MODELS {
+            assert!(ids.contains(&id));
+            let info = host_model_info("openai", id);
+            assert_eq!(info.context_window, 1_050_000);
+            assert_eq!(info.max_output_tokens, 128_000);
+            assert!(info.supports_reasoning_effort && info.supports_vision && info.supports_tools);
+        }
     }
 
     #[test]

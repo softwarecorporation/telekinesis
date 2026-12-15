@@ -10,6 +10,10 @@ use rx4::subagent::SubagentManager;
 
 use crate::app::ConfiguredProvider;
 
+pub(crate) const DEFAULT_MAIN_MODEL: &str = "gpt-6.1-sol";
+pub(crate) const DEFAULT_ORACLE_MODEL: &str = "gpt-6.3-astra";
+pub(crate) const DEFAULT_SUBAGENT_MODEL: &str = "gpt-6-luna";
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Plugins {
     #[serde(default, skip_serializing_if = "Option::is_none")]

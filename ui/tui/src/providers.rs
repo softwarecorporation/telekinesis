@@ -266,7 +266,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
                 name: "ChatGPT Codex".to_string(),
                 client: codex_provider::provider_arc(token),
             },
-            "gpt-5.5".to_string(),
+            crate::model_mode::DEFAULT_MAIN_MODEL.to_string(),
         ));
     }
     // A stored or env API key is its own provider (`openai`), independent of
@@ -283,7 +283,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
                     "OpenAI",
                 )),
             },
-            "gpt-5.4".to_string(),
+            crate::model_mode::DEFAULT_MAIN_MODEL.to_string(),
         ));
     }
 
