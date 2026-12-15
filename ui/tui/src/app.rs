@@ -652,8 +652,7 @@ pub(crate) struct App {
 
 pub(crate) enum AppEvent {
     Rx4(Rx4Event),
-    #[cfg(feature = "pi-compat")]
-    PersistBackgroundMessage(rx4::provider::Message),
+    BackgroundMessage(rx4::provider::Message),
     Error(String),
     PromptFailed {
         prompt: String,
@@ -1673,8 +1672,11 @@ impl App {
     pub(crate) fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Rx4(e) => self.handle_rx4_event(e),
-            #[cfg(feature = "pi-compat")]
-            AppEvent::PersistBackgroundMessage(message) => {
+            AppEvent::BackgroundMessage(message) => {
+                if let Some(activity) = crate::tui::background_activity(&message.content) {
+                    self.messages.push(activity);
+                }
+                #[cfg(feature = "pi-compat")]
                 self.append_session(PiEntryType::Message {
                     role: message.role,
                     content: message.content,
@@ -2160,9 +2162,7 @@ impl App {
             }
             Rx4Event::PlanDecided { decision } => {
                 let summary = match decision {
-                    PlanDecision::Approve => {
-                        "Plan approved; executing the proposed calls.".to_string()
-                    }
+                    PlanDecision::Approve => return,
                     PlanDecision::Reject(reason) => format!("Plan rejected: {reason}"),
                     PlanDecision::Revise(guidance) => {
                         format!("Plan revision requested: {guidance}")
@@ -2370,27 +2370,17 @@ impl App {
                 });
             }
             HostSurface::ToolSpill {
-                status,
+                status: rx4::SpillStatus::SpillFailed,
                 locator,
                 original_bytes,
             } => {
-                let status = match status {
-                    rx4::SpillStatus::Inline => "inline",
-                    rx4::SpillStatus::Spilled => "spilled",
-                    rx4::SpillStatus::SpillFailed => "spill_failed",
-                };
-                let content = if locator.is_empty() {
-                    format!("spill: {status} ({original_bytes} bytes)")
-                } else {
-                    format!("spill: {status} ({original_bytes} bytes) {locator}")
-                };
+                let mut content = format!("Could not save the full tool output ({original_bytes} bytes). Only a preview is available.");
+                if !locator.is_empty() {
+                    content.push(' ');
+                    content.push_str(&locator);
+                }
                 self.messages.push(ChatMessage {
-                    role: if matches!(status, "spill_failed") {
-                        "error"
-                    } else {
-                        "system"
-                    }
-                    .to_string(),
+                    role: "error".to_string(),
                     content,
                     is_tool: false,
                     tool_name: String::new(),
@@ -2398,6 +2388,7 @@ impl App {
                     is_streaming: false,
                 });
             }
+            HostSurface::ToolSpill { .. } => {}
         }
     }
 
@@ -3515,6 +3506,33 @@ mod tests {
     }
 
     #[test]
+    fn routine_spills_and_approval_stay_quiet_but_plan_feedback_survives() {
+        let mut app = App::new();
+        for status in [rx4::SpillStatus::Inline, rx4::SpillStatus::Spilled] {
+            app.render_host_surface(HostSurface::ToolSpill {
+                status,
+                locator: "spill-id".into(),
+                original_bytes: 8192,
+            });
+        }
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Approve,
+        });
+        assert!(app.messages.is_empty());
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Reject("wrong directory".into()),
+        });
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Revise("use staging".into()),
+        });
+        assert_eq!(app.messages[0].content, "Plan rejected: wrong directory");
+        assert_eq!(
+            app.messages[1].content,
+            "Plan revision requested: use staging"
+        );
+    }
+
+    #[test]
     fn completed_activity_moves_to_terminal_scrollback() {
         let mut app = App::new();
         app.handle_rx4_event(rx4::agent::Event::ToolCall(rx4::agent::ToolCall {
@@ -3886,7 +3904,10 @@ mod tests {
             "recovery halt: empty turn limit reached (2/3)"
         );
         assert_eq!(app.messages[7].role, "error");
-        assert_eq!(app.messages[7].content, "spill: spill_failed (20 bytes)");
+        assert_eq!(
+            app.messages[7].content,
+            "Could not save the full tool output (20 bytes). Only a preview is available."
+        );
     }
 
     #[test]
@@ -4249,6 +4270,42 @@ mod tests {
                 .context()
                 .get_str("input_after")
                 .starts_with("long draft"));
+        }
+    }
+
+    #[test]
+    fn narrow_live_messages_wrap_before_and_after_overflow() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        for role in ["assistant", "user", "tool"] {
+            for repeats in [3, 40] {
+                let mut app = App::new();
+                app.messages.push(ChatMessage {
+                    role: role.into(),
+                    content: format!("{}visible-tail", "some words here ".repeat(repeats)),
+                    is_tool: role == "tool",
+                    tool_name: "bash".into(),
+                    tool_call_id: String::new(),
+                    is_streaming: true,
+                });
+                let mut template = load_template(None).unwrap();
+                app.prepare_frame(&mut template, 32, 10);
+                let mut terminal = Terminal::new(TestBackend::new(32, 10)).unwrap();
+                terminal
+                    .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                    .unwrap();
+                let output: String = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert!(
+                    output.contains("visible-tail"),
+                    "{role} {repeats}: {output}"
+                );
+            }
         }
     }
 

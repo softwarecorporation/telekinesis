@@ -19,25 +19,22 @@ div w-full h-full flex-col
         if {block_break}
           div h-[1]
         if {is_tool}
-          div h-fit flex-col
+          span text-xs text-zinc-500
+            "| {tool_name}"
+          for line in {lines}
             span text-xs text-zinc-500
-              "| {tool_name}"
-            for line in {lines}
-              span text-xs text-zinc-500
-                "  {text}"
+              "  {text}"
         else if {is_user}
-          div h-fit flex-col
-            for line in {lines}
-              span text-sm text-blue-400
-                "{text}"
+          for line in {lines}
+            span text-sm text-blue-400
+              "{text}"
         else
-          div h-fit flex-col
-            if {is_thinking}
-              span text-sm text-zinc-500
-                "· thinking"
-            for line in {lines}
-              span text-sm text-zinc-200
-                "{text}"
+          if {is_thinking}
+            span text-sm text-zinc-500
+              "· thinking"
+          for line in {lines}
+            span text-sm text-zinc-200
+              "{text}"
 
   if {plan_prompt}
     span text-xs text-indigo-400
@@ -52,7 +49,7 @@ div w-full h-full flex-col
   if {has_active_plan}
     div h-fit flex-col
       span text-xs text-indigo-400
-        "| plan (auto-approved)"
+        "| plan"
       for line in {active_plan_rows}
         span text-xs text-zinc-400
           "  {text}"

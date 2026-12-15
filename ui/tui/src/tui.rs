@@ -107,6 +107,29 @@ pub(crate) fn session_files() -> Vec<PathBuf> {
     files
 }
 
+// Rotary delivers delayed output as a user message for inference, not a prompt.
+pub(crate) fn background_activity(content: &str) -> Option<ChatMessage> {
+    let (header, body) = content
+        .strip_prefix("<background_result call=\"")?
+        .split_once("\">\n")?;
+    let (id, rest) = header.split_once("\" tool=\"")?;
+    let (name, status) = rest.split_once("\" status=\"")?;
+    let failed = match status {
+        "error" => true,
+        "done" => false,
+        _ => return None,
+    };
+    let body = body.strip_suffix("\n</background_result>")?;
+    Some(ChatMessage {
+        role: if failed { "error" } else { "tool" }.into(),
+        content: tool_result_summary(name, body, failed),
+        is_tool: true,
+        tool_name: clean_search_text(name, 60),
+        tool_call_id: id.into(),
+        is_streaming: false,
+    })
+}
+
 #[cfg(feature = "pi-compat")]
 pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
     let mut messages: Vec<ChatMessage> = session
@@ -155,6 +178,7 @@ pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
             _ => None,
         })
         .collect();
+    let mut pending = std::collections::HashSet::new();
     for entry in &session.entries {
         let PiEntryType::Custom { extension, payload } = &entry.entry_type else {
             continue;
@@ -169,16 +193,32 @@ pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
             .find(|message| message.tool_call_id == id)
         {
             let detail = std::mem::take(&mut message.content);
-            let summary = tool_result_summary(
-                &message.tool_name,
-                payload["content"].as_str().unwrap_or_default(),
-                payload["is_error"].as_bool().unwrap_or(false),
-            );
+            let content = payload["content"].as_str().unwrap_or_default();
+            let failed = payload["is_error"].as_bool().unwrap_or(false);
+            if failed {
+                message.role = "error".into();
+            } else if content.starts_with(BACKGROUND_PREFIX) {
+                pending.insert(id);
+            }
+            let summary = tool_result_summary(&message.tool_name, content, failed);
             message.content = if detail.is_empty() {
                 summary
             } else {
                 format!("{detail} → {summary}")
             };
+        }
+    }
+    for message in &mut messages {
+        if pending.is_empty() {
+            break;
+        }
+        if message.role != "user" {
+            continue;
+        }
+        if let Some(activity) = background_activity(&message.content)
+            .filter(|m| pending.remove(m.tool_call_id.as_str()))
+        {
+            *message = activity;
         }
     }
     messages
@@ -1169,15 +1209,21 @@ pub(crate) fn tool_detail(name: &str, arguments: &str) -> String {
     let key = match name {
         "bash" => "command",
         "grep" | "find" => "pattern",
+        "spawn_agent" if arguments["name"].as_str().is_none() => "prompt",
+        "exec" if arguments["program"].is_string() => "program",
+        "exec" | "todo" => "action",
+        "retrieve_context_artifact" => "query",
         _ => "path",
     };
     arguments
         .get(key)
         .or_else(|| arguments.get("name"))
         .and_then(|value| value.as_str())
-        .map(|value| truncate_args(value, 120))
+        .map(|value| clean_search_text(value.trim(), 120))
         .unwrap_or_default()
 }
+
+const BACKGROUND_PREFIX: &str = "[running in background] ";
 
 pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> String {
     if is_error {
@@ -1187,8 +1233,25 @@ pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> 
             .map(|line| truncate_args(line, 120))
             .unwrap_or_else(|| "error".to_string());
     }
-    let count = content.lines().filter(|line| !line.is_empty()).count();
+    if content.starts_with(BACKGROUND_PREFIX) {
+        return "running in background".to_string();
+    }
+    // Rotary appends the retrieval reference as a line after a partial result.
+    let preview = content
+        .rsplit_once("\n…[truncated, ")
+        .filter(|(_, tail)| tail.ends_with(']'));
+    let lines = preview
+        .map_or(content, |(body, _)| body)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .count();
+    let count = if preview.is_some() {
+        format!("{lines}+")
+    } else {
+        lines.to_string()
+    };
     match name {
+        "spawn_agent" => "started".to_string(),
         "read" => format!("{count} lines"),
         "grep" => format!("{count} matches"),
         "find" => format!("{count} files"),
@@ -1211,7 +1274,7 @@ pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> 
                     .map(|line| truncate_args(line.trim(), 120))
             })
             .unwrap_or_else(|| "done".to_string()),
-        _ if count == 0 => "done".to_string(),
+        _ if lines <= 1 => "done".to_string(),
         _ => format!("{count} results"),
     }
 }
@@ -1219,10 +1282,8 @@ pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> 
 pub(crate) fn tool_color(name: &str) -> crepuscularity_tui::ratatui::style::Color {
     use crepuscularity_tui::ratatui::style::Color;
     match name {
-        "read" | "grep" | "find" | "ls" => Color::Cyan,
         "write" | "edit" => Color::Yellow,
-        "bash" => Color::Magenta,
-        _ => Color::Blue,
+        _ => Color::Rgb(145, 145, 155),
     }
 }
 
@@ -1282,15 +1343,13 @@ fn subscribe_agent_events(
     agent: &mut rx4::Agent,
     tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
-    #[cfg(feature = "pi-compat")]
     let messages = agent.messages_handle();
     agent.subscribe(move |event: &Rx4Event| {
-        #[cfg(feature = "pi-compat")]
         if matches!(event, Rx4Event::BackgroundResultArrived { .. }) {
             // Rotary records this user message immediately before emitting the
             // event. Capture it synchronously, before the engine can advance.
             if let Some(message) = messages.read().last().cloned() {
-                let _ = tx.send(AppEvent::PersistBackgroundMessage(message));
+                let _ = tx.send(AppEvent::BackgroundMessage(message));
             }
         }
         let _ = tx.send(AppEvent::Rx4(event.clone()));
@@ -1303,6 +1362,34 @@ mod tests {
     use crate::models::host_model_info;
     use rx4::provider::OpenAIProvider;
     use rx4::ModelRegistry;
+
+    #[test]
+    fn background_tools_show_work_instead_of_protocol_details() {
+        assert_eq!(tool_result_summary("read", "one\ntwo\n…[truncated, retrieve full output with retrieve_context_artifact reference ctxa-1]", false), "2+ lines");
+        assert_eq!(
+            tool_detail("spawn_agent", r#"{"prompt":"review tests"}"#),
+            "review tests"
+        );
+        assert_eq!(
+            tool_detail(
+                "spawn_agent",
+                r#"{"prompt":"long instructions","name":"reviewer"}"#
+            ),
+            "reviewer"
+        );
+        assert_eq!(
+            tool_result_summary(
+                "bash",
+                "[running in background] bash has not finished yet. Continue with other work",
+                false
+            ),
+            "running in background"
+        );
+        assert_eq!(
+            tool_result_summary("spawn_agent", "quota exceeded", true),
+            "quota exceeded"
+        );
+    }
 
     #[test]
     fn prompt_startup_rejects_missing_or_blank_requests_before_initialization() {
@@ -1473,6 +1560,20 @@ mod tests {
                 .save_jsonl(dir.path())
                 .unwrap();
             let loaded = PiSession::load_jsonl(&path).unwrap();
+            for chat in [&app.messages, &restored_chat(&loaded)] {
+                assert!(chat
+                    .iter()
+                    .all(|m| !m.content.contains("<background_result")));
+                assert!(chat
+                    .iter()
+                    .any(|m| m.tool_name == "slow" && m.content == "running in background"));
+                assert!(chat.iter().any(|m| m.tool_name == "slow"
+                    && if is_error {
+                        m.role == "error" && m.content == "oracle failed: cobalt unavailable"
+                    } else {
+                        m.content == "done"
+                    }));
+            }
             assert_eq!(
                 loaded
                     .entries
