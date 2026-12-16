@@ -144,6 +144,18 @@ impl Provider for MeteredProvider {
         tools: &[serde_json::Value],
         effort: Option<&str>,
     ) -> Result<StreamResult, ProviderError> {
+        // Rotary's spawn tool supplies a task but no worker system prompt.
+        let worker_system;
+        let system = if self.role == "child" {
+            let prompt = crate::model_mode::WORKER_PROMPT;
+            worker_system = Some(match system {
+                Some(base) => format!("{base}\n\n{prompt}"),
+                None => prompt.to_owned(),
+            });
+            &worker_system
+        } else {
+            system
+        };
         match self
             .inner
             .stream(messages, system, model, tools, effort)

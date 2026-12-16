@@ -60,10 +60,9 @@ Invalid roles fail at startup, even if an exec flag overrides `main`.
 
 ## Select the main and subagent models
 
-- `main` is one shared main/worker role for the foreground agent. There is no
-  separate `worker` setting. If `main` is absent, normal model selection applies.
+- `main` is the foreground orchestrator. If absent, normal model selection applies.
 - `oracle` registers the `oracle` tool with its own provider and model.
-- `subagents` sets the provider and model on the existing subagent manager.
+- `subagents` sets the worker provider and model.
 
 In `tk exec`, an explicit `--provider` or `--model` bypasses the configured
 `main` pair. A nonempty `TK_PROVIDER` also bypasses it. Oracle and subagent
@@ -77,9 +76,14 @@ In the TUI, use `/model` to select the main model. The host persists the selecte
 provider and model in `model_mode.main` while the module is enabled. This does
 not replace a separately configured `subagents` role or change the oracle role.
 
-These settings do not add automatic lane switching, a roadmap workflow, fanout,
-or new orchestration. Rotary still owns the agent loop and existing subagent
-execution.
+The orchestrator handles simple requests directly. When the scope allows it,
+the system prompt asks it to start named workers for independent assignments,
+collect their results, and verify the combined outcome. Workers get their own
+instructions and task, not the parent's conversation. The model decides how
+to split the work. Rotary sets no default worker count cap. Provider quotas,
+machine resources, permissions and turn budgets still apply. Each worker uses
+model requests. In the TUI, use `/subagent list` to check progress or
+`/subagent cancel <id>` to stop a worker.
 
 ## Consult the oracle
 
