@@ -93,7 +93,35 @@ tk</pre>
           <tr><th scope="row">OpenCode</th><td>581.7 ms</td><td>1066.5 ms</td><td>346.2 MiB</td></tr>
         </tbody>
       </table>
-      <p class="sub">Median of 15 runs each on an Apple M5 Pro. TK finished first. FX used the least memory.</p>
+      <p class="sub">Median of 15 runs on an Apple M5 Pro using the public TK 0.6.28 binary. FX used the least memory.</p>
+    </section>
+    <section>
+      <h2>TK AND FX · DEVELOPMENT BUILDS</h2>
+      <p>We removed unused macOS frameworks from TK’s default build. Its median reply time fell from 9.22 to 5.15 ms. The full build still needs those frameworks.</p>
+      <table aria-label="Local timings for development builds of TK and FX 0.0.5">
+        <thead><tr><th>CLI</th><th>Version</th><th>Reply</th><th>File read</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">TK default</th><td>3.04 ms</td><td>5.15 ms</td><td>6.25 ms</td></tr>
+          <tr><th scope="row">TK full</th><td>7.58 ms</td><td>9.84 ms</td><td>10.83 ms</td></tr>
+          <tr><th scope="row">FX 0.0.5</th><td>2.85 ms</td><td>21.66 ms</td><td>35.10 ms</td></tr>
+        </tbody>
+      </table>
+      <p class="sub">Separate 30-run test on the same Mac. A local server requested a file read and checked the returned contents. Timings include launch and exit, without model latency.</p>
+    </section>
+    <section>
+      <h2>FIVE CLIS, ONE MODEL</h2>
+      <p>We ran nine HumanEval problems through each CLI with GLM-5.3. Each got one attempt per problem, without tools.</p>
+      <table aria-label="HumanEval sample with GLM-5.3">
+        <thead><tr><th>CLI</th><th>Passed</th><th>Indent fixed</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">TK 0.6.28</th><td>5/9</td><td>9/9</td></tr>
+          <tr><th scope="row">FX</th><td>9/9</td><td>9/9</td></tr>
+          <tr><th scope="row">Pi</th><td>9/9</td><td>9/9</td></tr>
+          <tr><th scope="row">Codex CLI</th><td>8/9</td><td>8/9</td></tr>
+          <tr><th scope="row">OpenCode</th><td>6/9</td><td>7/9</td></tr>
+        </tbody>
+      </table>
+      <p class="sub">TK stripped the first line’s indentation. Adjusting indentation made all four failures pass. We fixed the bug in development. This small sample tests Python output, not repository work.</p>
     </section>
     <section>
       <h2>HUMANEVAL</h2>
@@ -106,7 +134,7 @@ tk</pre>
         </tbody>
       </table>
       <p class="sub">Changing only indentation made 35 more Flash answers pass. The last column shows that separate check on the same answers.</p>
-      <a href="https://github.com/softwarecorporation/telekinesis/tree/1e943b5dce3f4b20de1fd2ca27eac24675905bb0/bench">See versions, methods and raw results</a>
+      <a href="https://github.com/softwarecorporation/telekinesis/tree/7ba71177f3c84265e4c6aa3fa7cd6fa39016a2b2/bench">See versions, methods and raw results</a>
     </section>
     <section>
       <h2>DEMO</h2>
