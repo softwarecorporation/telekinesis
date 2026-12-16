@@ -96,17 +96,16 @@ tk</pre>
       <p class="sub">Median of 15 runs on an Apple M5 Pro using the public TK 0.6.28 binary. FX used the least memory.</p>
     </section>
     <section>
-      <h2>TK AND FX · DEVELOPMENT BUILDS</h2>
-      <p>We removed unused macOS frameworks from TK’s default build. Its median reply time fell from 9.22 to 5.15 ms. The full build still needs those frameworks.</p>
-      <table aria-label="Local timings for development builds of TK and FX 0.0.5">
+      <h2>TK AND FX</h2>
+      <p>FX printed its version first. TK finished the reply and the file read sooner.</p>
+      <table aria-label="Local timings for TK and FX 0.0.5">
         <thead><tr><th>CLI</th><th>Version</th><th>Reply</th><th>File read</th></tr></thead>
         <tbody>
-          <tr><th scope="row">TK default</th><td>3.04 ms</td><td>5.15 ms</td><td>6.25 ms</td></tr>
-          <tr><th scope="row">TK full</th><td>7.58 ms</td><td>9.84 ms</td><td>10.83 ms</td></tr>
-          <tr><th scope="row">FX 0.0.5</th><td>2.85 ms</td><td>21.66 ms</td><td>35.10 ms</td></tr>
+          <tr><th scope="row">TK</th><td>2.44 ms</td><td>3.75 ms</td><td>4.36 ms</td></tr>
+          <tr><th scope="row">FX 0.0.5</th><td>2.26 ms</td><td>19.27 ms</td><td>32.92 ms</td></tr>
         </tbody>
       </table>
-      <p class="sub">Separate 30-run test on the same Mac. A local server requested a file read and checked the returned contents. Timings include launch and exit, without model latency.</p>
+      <p class="sub">Median of 30 runs on the same Mac using TK’s unreleased default build. A local server requested a file read and checked the contents. Timings include launch and exit, without model latency.</p>
     </section>
     <section>
       <h2>FIVE CLIS, ONE MODEL</h2>
@@ -134,7 +133,7 @@ tk</pre>
         </tbody>
       </table>
       <p class="sub">Changing only indentation made 35 more Flash answers pass. The last column shows that separate check on the same answers.</p>
-      <a href="https://github.com/softwarecorporation/telekinesis/tree/7ba71177f3c84265e4c6aa3fa7cd6fa39016a2b2/bench">See versions, methods and raw results</a>
+      <a href="https://github.com/softwarecorporation/telekinesis/tree/bd3e5b966c4260c60d3292ae602a3a4210d7d9af/bench">See versions, methods and raw results</a>
     </section>
     <section>
       <h2>DEMO</h2>
