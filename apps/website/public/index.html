@@ -60,7 +60,7 @@
       <h2>INSTALL</h2>
       <pre>curl -fsSL https://tk.tsc.hk/install.sh | bash</pre>
       <p class="sub">One binary for macOS or Linux (ARM64 and x86-64).</p>
-      <p><a href="https://github.com/softwarecorporation/telekinesis/releases/tag/v0.6.28">v0.6.28</a> · 3.4–3.9 MB to download, 6.6–8.4 MB unpacked.</p>
+      <p><a href="https://github.com/softwarecorporation/telekinesis/releases/tag/v0.6.29">v0.6.29</a> · 3.5–4.0 MB to download, 6.8–8.6 MB unpacked.</p>
     </section>
     <section>
       <h2>RUN</h2>
@@ -78,7 +78,7 @@ tk</pre>
     </section>
     <section>
       <h2>MODELS</h2>
-      <p>Use one model for everything or <a href="https://github.com/softwarecorporation/telekinesis/blob/v0.6.28/docs/MODEL_MODE.md">choose separate models</a> for the main agent, background workers and a second opinion.</p>
+      <p>Use one model for everything or <a href="https://github.com/softwarecorporation/telekinesis/blob/v0.6.29/docs/MODEL_MODE.md">choose separate models</a> for the main agent, background workers and a second opinion.</p>
     </section>
     <section>
       <h2>CLI PERFORMANCE</h2>
@@ -86,14 +86,14 @@ tk</pre>
       <table aria-label="Local reply, medians of 15 runs">
         <thead><tr><th>CLI</th><th>Elapsed</th><th>CPU time</th><th>Peak RSS</th></tr></thead>
         <tbody>
-          <tr><th scope="row">TK</th><td>9.5 ms</td><td>6.8 ms</td><td>9.9 MiB</td></tr>
-          <tr><th scope="row">FX</th><td>22.4 ms</td><td>8.4 ms</td><td>6.4 MiB</td></tr>
-          <tr><th scope="row">Codex CLI</th><td>127.4 ms</td><td>148.7 ms</td><td>75.3 MiB</td></tr>
-          <tr><th scope="row">Pi</th><td>519.8 ms</td><td>688.7 ms</td><td>172.5 MiB</td></tr>
-          <tr><th scope="row">OpenCode</th><td>581.7 ms</td><td>1066.5 ms</td><td>346.2 MiB</td></tr>
+          <tr><th scope="row">TK</th><td>6.0 ms</td><td>4.5 ms</td><td>5.9 MiB</td></tr>
+          <tr><th scope="row">FX</th><td>22.1 ms</td><td>9.4 ms</td><td>6.4 MiB</td></tr>
+          <tr><th scope="row">Codex CLI</th><td>156.4 ms</td><td>156.6 ms</td><td>75.1 MiB</td></tr>
+          <tr><th scope="row">Pi</th><td>697.2 ms</td><td>870.6 ms</td><td>173.0 MiB</td></tr>
+          <tr><th scope="row">OpenCode</th><td>759.3 ms</td><td>1254.1 ms</td><td>345.1 MiB</td></tr>
         </tbody>
       </table>
-      <p class="sub">Median of 15 runs on an Apple M5 Pro using the public TK 0.6.28 binary. FX used the least memory.</p>
+      <p class="sub">Median of 15 runs on an Apple M5 Pro using the TK 0.6.29 download. TK finished first and used the least memory in this test.</p>
     </section>
     <section>
       <h2>TK AND FX</h2>
@@ -101,11 +101,11 @@ tk</pre>
       <table aria-label="Local timings for TK and FX 0.0.5">
         <thead><tr><th>CLI</th><th>Version</th><th>Reply</th><th>File read</th></tr></thead>
         <tbody>
-          <tr><th scope="row">TK</th><td>2.44 ms</td><td>3.75 ms</td><td>4.36 ms</td></tr>
-          <tr><th scope="row">FX 0.0.5</th><td>2.26 ms</td><td>19.27 ms</td><td>32.92 ms</td></tr>
+          <tr><th scope="row">TK</th><td>3.15 ms</td><td>5.22 ms</td><td>6.19 ms</td></tr>
+          <tr><th scope="row">FX 0.0.5</th><td>2.94 ms</td><td>21.47 ms</td><td>34.18 ms</td></tr>
         </tbody>
       </table>
-      <p class="sub">Median of 30 runs on the same Mac using TK’s unreleased default build. A local server requested a file read and checked the contents. Timings include launch and exit, without model latency.</p>
+      <p class="sub">Median of 30 separate runs on the same Mac with TK 0.6.29. A local server requested a file read and checked the contents. Timings include launch and exit, without model latency.</p>
     </section>
     <section>
       <h2>FIVE CLIS, ONE MODEL</h2>
@@ -120,7 +120,7 @@ tk</pre>
           <tr><th scope="row">OpenCode</th><td>6/9</td><td>7/9</td></tr>
         </tbody>
       </table>
-      <p class="sub">TK stripped the first line’s indentation. Adjusting indentation made all four failures pass. We fixed the bug in development. This small sample tests Python output, not repository work.</p>
+      <p class="sub">TK 0.6.28 stripped the first line’s indentation. Restoring it made all four failures pass. Version 0.6.29 fixes that bug. We haven’t rerun this nine-problem sample with the new version.</p>
     </section>
     <section>
       <h2>HUMANEVAL</h2>
@@ -133,7 +133,7 @@ tk</pre>
         </tbody>
       </table>
       <p class="sub">Changing only indentation made 35 more Flash answers pass. The last column shows that separate check on the same answers.</p>
-      <a href="https://github.com/softwarecorporation/telekinesis/tree/bd3e5b966c4260c60d3292ae602a3a4210d7d9af/bench">See versions, methods and raw results</a>
+      <a href="https://github.com/softwarecorporation/telekinesis/tree/33d305a4ae55bb0083143b65e9de5e0fe995caab/bench">See versions, methods and raw results</a>
     </section>
     <section>
       <h2>DEMO</h2>
