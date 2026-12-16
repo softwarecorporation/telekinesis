@@ -173,9 +173,11 @@ async fn discover(provider: &str) -> Option<Roles> {
     };
     let public = cached_models_dev_provider(source);
     tokio::pin!(listing, public);
+    // Prefer ready metadata, but never hold a completed account listing for it.
     let (models, metadata) = tokio::select! {
-        models = &mut listing => (models?, tokio::time::timeout(Duration::from_millis(50), public).await.ok().flatten()),
+        biased;
         metadata = &mut public => (listing.await?, metadata),
+        models = &mut listing => (models?, None),
     };
     if models.is_empty() {
         return offline(provider);

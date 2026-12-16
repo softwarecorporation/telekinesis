@@ -24,6 +24,9 @@ variants and uses available models.dev metadata to exclude non-chat and
 non-tool models and break ties by output price. These tiers estimate capability,
 not parameter counts. Public metadata cannot add a model to an account listing.
 
+TK checks models.dev alongside the provider listing. If the listing finishes
+first, TK uses cached metadata when available and otherwise ranks by model ID
+and provider capabilities without waiting for the public catalog.
 TK caches the three selected IDs for one hour per endpoint and credential.
 Discovery has a 1.5-second startup budget. If the listing fails, OpenAI and
 Codex fall back to `gpt-6.1-sol`, `gpt-6.3-astra`, and `gpt-6-luna`. Other
