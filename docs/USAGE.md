@@ -100,8 +100,9 @@ An invalid response, provider error, or timeout prints a notice and opens the
 interactive TUI with the original prompt.
 
 While TK works, one terminal line shows the current activity, elapsed time and
-model. It clears before the result or a Yes/No question. Redirected output and
-JSON runs do not include this live status.
+model. The timer pauses while you choose Yes or No. Your answer replaces the
+buttons beneath each question, so you can review earlier choices in scrollback.
+Redirected output and JSON runs do not include this live status.
 
 After a direct or short answer, start typing at `>` within one second to keep
 talking. TK opens the editor with your first character and remembers the request

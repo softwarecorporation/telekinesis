@@ -107,13 +107,17 @@ async fn presentation(
 }
 
 pub(crate) struct Progress {
-    started: Instant,
     model: String,
-    activity: parking_lot::Mutex<String>,
+    activity: parking_lot::Mutex<Activity>,
+}
+
+struct Activity {
+    started: Instant,
+    label: String,
 }
 
 impl Progress {
-    fn draw(&self, activity: &str) {
+    fn draw(&self, activity: &Activity) {
         if !std::io::stderr().is_terminal() {
             return;
         }
@@ -121,11 +125,11 @@ impl Progress {
             .unwrap_or((80, 0))
             .0
             .saturating_sub(1) as usize;
-        let line = if activity.is_empty() {
+        let line = if activity.label.is_empty() {
             String::new()
         } else {
-            let seconds = self.started.elapsed().as_secs_f32();
-            let label = format!("{activity} · {seconds:.1}s · {}", self.model);
+            let seconds = activity.started.elapsed().as_secs_f32();
+            let label = format!("{} · {seconds:.1}s · {}", activity.label, self.model);
             label
                 .chars()
                 .filter(|c| c.is_ascii_graphic() || matches!(c, ' ' | '·'))
@@ -136,11 +140,31 @@ impl Progress {
     }
 
     pub(crate) fn set(&self, label: &str) {
-        let mut activity = self.activity.lock();
-        if activity.as_str() != label {
-            label.clone_into(&mut activity);
-            self.draw(label);
+        let Some(mut activity) = self.activity.try_lock() else {
+            return;
+        };
+        if activity.label != label {
+            label.clone_into(&mut activity.label);
+            self.draw(&activity);
         }
+    }
+
+    fn ask(&self, question: &str) -> anyhow::Result<bool> {
+        // Only blocking question readers wait for the terminal. Progress updates
+        // skip it while the picker owns the line, including concurrent tool events.
+        let mut activity = self.activity.lock();
+        activity.label.clear();
+        self.draw(&activity);
+        let waiting = Instant::now();
+        let answer = confirm(question);
+        activity.started += waiting.elapsed();
+        let choice = match answer {
+            Ok(true) => "Yes",
+            Ok(false) => "No",
+            Err(_) => "No response",
+        };
+        writeln!(std::io::stdout().lock(), "\r\x1b[2K  → {choice}")?;
+        answer
     }
 
     pub(crate) async fn during<F: std::future::Future>(
@@ -157,9 +181,10 @@ impl Progress {
                     return result;
                 }
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    let activity = self.activity.lock();
-                    if !activity.is_empty() {
-                        self.draw(&activity);
+                    if let Some(activity) = self.activity.try_lock() {
+                        if !activity.label.is_empty() {
+                            self.draw(&activity);
+                        }
                     }
                 }
             }
@@ -233,9 +258,11 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("empty prompt"))?;
     let progress = Arc::new(Progress {
-        started,
         model: model.clone(),
-        activity: Default::default(),
+        activity: parking_lot::Mutex::new(Activity {
+            started,
+            label: String::new(),
+        }),
     });
     let result = rt.block_on(progress.during("Reading request", async {
         tokio::time::timeout(
@@ -309,23 +336,26 @@ pub(crate) fn follow_up(args: ExecArgs, answer: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn install_questions(agent: &mut rx4::Agent) {
+pub(crate) fn install_questions(agent: &mut rx4::Agent, progress: Arc<Progress>) {
     agent.tools.register(rx4::agent::ToolDefinition::new_boxed(
         "ask_user", "Ask a Yes/No question before an optional follow-up action. Include the discovered result or exact target in question. Returns {confirmed:bool}; perform the proposed action only when confirmed is true.",
         r#"{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":1024}},"required":["question"],"additionalProperties":false}"#,
-        Box::new(|_, args| Box::pin(async move {
-            let value = serde_json::from_str::<serde_json::Value>(&args).ok();
-            let question = value.as_ref().and_then(|v| v["question"].as_str())
-                .filter(|q| !q.trim().is_empty() && q.chars().count() <= 1024);
-            let Some(question) = question else {
-                return rx4::agent::ToolResult::err("ask_user", "question must contain 1 to 1024 characters");
-            };
-            let question = question.to_string();
-            match tokio::task::spawn_blocking(move || confirm(&question)).await {
-                Ok(Ok(confirmed)) => rx4::agent::ToolResult::ok("ask_user", serde_json::json!({"confirmed":confirmed}).to_string()),
-                result => rx4::agent::ToolResult::err("ask_user", format!("confirmation unavailable: {result:?}")),
-            }
-        })),
+        Box::new(move |_, args| {
+            let progress = progress.clone();
+            Box::pin(async move {
+                let value = serde_json::from_str::<serde_json::Value>(&args).ok();
+                let question = value.as_ref().and_then(|v| v["question"].as_str())
+                    .filter(|q| !q.trim().is_empty() && q.chars().count() <= 1024);
+                let Some(question) = question else {
+                    return rx4::agent::ToolResult::err("ask_user", "question must contain 1 to 1024 characters");
+                };
+                let question = question.to_string();
+                match tokio::task::spawn_blocking(move || progress.ask(&question)).await {
+                    Ok(Ok(confirmed)) => rx4::agent::ToolResult::ok("ask_user", serde_json::json!({"confirmed":confirmed}).to_string()),
+                    result => rx4::agent::ToolResult::err("ask_user", format!("confirmation unavailable: {result:?}")),
+                }
+            })
+        }),
     ).with_effect(rx4::agent::ToolEffect::Process));
     agent.allow_extra_tools(["ask_user"]);
     crate::host::apply_scope(agent, agent.scope);
@@ -358,7 +388,7 @@ fn confirm(question: &str) -> anyhow::Result<bool> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     // Native scrollback retains the complete target even in a narrow terminal.
-    println!("{question}");
+    println!("\n? {question}");
     crossterm::terminal::enable_raw_mode()?;
     let _restore = Restore;
     crossterm::execute!(std::io::stdout(), event::EnableMouseCapture)?;

@@ -226,8 +226,8 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     model_mode.install(&mut agent, &subagent_manager);
     #[cfg(feature = "pi-compat")]
     let pi_extensions = plugins.install_extensions(&mut agent, &subagent_manager)?;
-    if short {
-        crate::auto::install_questions(&mut agent);
+    if let Some(status) = &progress {
+        crate::auto::install_questions(&mut agent, status.clone());
     }
     if parsed.no_yolo {
         agent.set_approver(Arc::new(rx4::permissions::AlwaysDeny));
