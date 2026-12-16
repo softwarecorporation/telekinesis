@@ -6,18 +6,15 @@ TK finished a scripted local reply and a file read faster than FX. FX printed it
 
 | Build | Version ms | Reply ms | Read ms | Reply peak MiB |
 | --- | ---: | ---: | ---: | ---: |
-| TK default before | 6.72 | 9.22 | 9.91 | 10.00 |
-| TK default after | 3.04 | 5.15 | 6.25 | 5.89 |
-| TK full before | 7.50 | 10.03 | 11.09 | 11.31 |
-| TK full after | 7.58 | 9.84 | 10.83 | 11.38 |
-| FX 0.0.5 | 2.85 | 21.66 | 35.10 | 6.41 |
+| TK | 2.44 | 3.75 | 4.36 | 5.80 |
+| FX 0.0.5 | 2.26 | 19.27 | 32.92 | 6.39 |
 
-[30 rotating rounds](fx-macos-arm64.jsonl), medians excluding round 0, same machine and timing method as below. Read requires two requests: the CLI must return a random file's contents in a tool result before printing the exact answer. A local server scripts the tool call and reply. No remote inference. The ranges for the full builds overlap substantially. The default binary now links only libSystem; the full build still uses Apple frameworks for optional features.
+[30 rotating rounds](startup-macos-arm64.jsonl), medians excluding round 0, same machine and timing method as below. Read requires two requests: the CLI must return a random file's contents in a tool result before printing the exact answer. A local server scripts the tool call and reply. No remote inference.
 
-Build `c870bf3` and `7a4f172` in `ui/tui` with `cargo build --locked --release --bin tk`, with and without `--features full`. Save each binary under the names below. These are local builds, not the public download. The final build includes the output fix below as well as the linker change.
+TK is the default release build from `cc4ea56` (`default-lazy`), not the public download. The same run included `7a4f172` (`default-final`) as a control. Skipping unrelated providers and duplicate initialization reduced median reply time from 3.91 to 3.75 ms and read time from 4.49 to 4.36 ms. The ranges overlap. Compare within this run only; [earlier linker measurements](fx-macos-arm64.jsonl) used different system conditions. Build each revision in `ui/tui` with `cargo build --locked --release --bin tk` and save the two binaries under the names below.
 
 ```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' python3 -B bench/compare.py --fx default-old default-final full-old full-final
+sandbox-exec -p '(version 1)(allow default)(deny network*)(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' python3 -B bench/compare.py --fx default-final default-lazy
 ```
 
 ## Five clients, one model: single-turn pilot
