@@ -91,8 +91,8 @@ routing call itself. On Unix, it can also select a local demonstration of `ls`
 or `pwd`. For example, `tk how do I list files` asks the model to explain `ls`
 in one sentence, then prints the current directory listing locally. TK sends
 no output back to the model. These demonstrations accept no model-supplied
-arguments or shell text. Tasks needing
-other tools or context continue through Rotary. Explicit provider and model
+arguments or shell text. Tasks needing other tools or context continue through
+Rotary. Explicit provider and model
 options override the saved main selection.
 The classifier selects presentation from the intended workflow, not keyword
 heuristics or prompt length. The host bounds the call with a 15-second timeout.
@@ -102,6 +102,16 @@ interactive TUI with the original prompt.
 While TK works, one terminal line shows the current activity, elapsed time and
 model. It clears before the result or a Yes/No question. Redirected output and
 JSON runs do not include this live status.
+
+After a direct or short answer, start typing at `>` within one second to keep
+talking. TK opens the editor with your first character and remembers the request
+and answer without repeating the action or uploading the local demonstration.
+Press Enter on an empty prompt or wait to return to the shell. `tk exec` and
+pipes skip this pause.
+
+In the TUI, press Enter during a turn to queue your follow-up. Edit it before
+the turn ends to keep it as a draft instead. Cancelling the turn also leaves
+the draft unsent.
 
 | presentation | behavior |
 |---|---|

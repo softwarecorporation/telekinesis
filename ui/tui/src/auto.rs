@@ -253,17 +253,20 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
         }
     };
     drop(rt);
+    let answer = match &route {
+        Presentation::Oneshot {} => return crate::exec::run_short(args, progress),
+        Presentation::Interactive {} => return crate::tui::run_tui_prompt(args),
+        Presentation::Ls { answer }
+        | Presentation::Pwd { answer }
+        | Presentation::Answer { answer } => answer.trim(),
+    };
+    println!("{answer}");
     match route {
-        Presentation::Oneshot {} => crate::exec::run_short(args, progress),
-        Presentation::Interactive {} => crate::tui::run_tui_prompt(args),
-        Presentation::Ls { answer } => {
-            println!("{}", answer.trim());
+        Presentation::Ls { .. } => {
             let status = std::process::Command::new("/bin/ls").arg("-q").status()?;
             anyhow::ensure!(status.success(), "ls failed ({status})");
-            Ok(())
         }
-        Presentation::Pwd { answer } => {
-            println!("{}", answer.trim());
+        Presentation::Pwd { .. } => {
             println!(
                 "{}",
                 std::env::current_dir()?
@@ -271,13 +274,39 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
                     .to_string()
                     .replace(char::is_control, "?")
             );
-            Ok(())
         }
-        Presentation::Answer { answer } => {
-            println!("{}", answer.trim());
-            Ok(())
+        _ => {}
+    }
+    follow_up(args, answer)
+}
+
+pub(crate) fn follow_up(args: ExecArgs, answer: &str) -> anyhow::Result<()> {
+    use crossterm::{event, terminal};
+    if !std::io::stderr().is_terminal() {
+        return Ok(());
+    }
+    terminal::enable_raw_mode()?;
+    let _ = write!(std::io::stderr().lock(), "> ");
+    let first = event::poll(Duration::from_secs(1)).and_then(|ready| {
+        if ready {
+            event::read().map(Some)
+        } else {
+            Ok(None)
+        }
+    });
+    let _ = write!(std::io::stderr().lock(), "\r\x1b[2K");
+    terminal::disable_raw_mode()?;
+    if let Some(event::Event::Key(key)) = first? {
+        if let event::KeyCode::Char(c) = key.code {
+            if !key
+                .modifiers
+                .intersects(event::KeyModifiers::CONTROL | event::KeyModifiers::ALT)
+            {
+                crate::tui::run_follow_up(args, answer, c)?;
+            }
         }
     }
+    Ok(())
 }
 
 pub(crate) fn install_questions(agent: &mut rx4::Agent) {

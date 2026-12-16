@@ -134,8 +134,8 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         }
     }
 
-    let prompt = match parsed.prompt {
-        Some(prompt) => prompt,
+    let prompt = match &parsed.prompt {
+        Some(prompt) => prompt.clone(),
         None => {
             if stdin().is_terminal() {
                 exec_failure(
@@ -332,6 +332,11 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     }
     if let Err(error) = post_session_tail(&workspace, tail_from) {
         eprintln!("· session tail not posted: {error}");
+    }
+    if short {
+        drop(agent);
+        drop(rt);
+        crate::auto::follow_up(parsed, &text)?;
     }
     Ok(())
 }

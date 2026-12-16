@@ -283,7 +283,20 @@ fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow:
 }
 
 pub(crate) fn run_tui(continue_session: bool, approval_bypass: Option<bool>) -> anyhow::Result<()> {
-    run_tui_with_prompt(continue_session, approval_bypass, None)
+    run_tui_with_prompt(continue_session, approval_bypass, None, None)
+}
+
+pub(crate) fn run_follow_up(
+    args: crate::exec::ExecArgs,
+    answer: &str,
+    first: char,
+) -> anyhow::Result<()> {
+    run_tui_with_prompt(
+        false,
+        args.no_yolo.then_some(false),
+        Some(args),
+        Some((answer, first)),
+    )
 }
 
 /// Start the normal interactive session with one already-submitted request.
@@ -304,13 +317,14 @@ pub(crate) fn run_tui_prompt(args: crate::exec::ExecArgs) -> anyhow::Result<()> 
         args.investigate_model.as_deref(),
     );
     let approval_bypass = args.no_yolo.then_some(false);
-    run_tui_with_prompt(false, approval_bypass, Some(args))
+    run_tui_with_prompt(false, approval_bypass, Some(args), None)
 }
 
 fn run_tui_with_prompt(
     continue_session: bool,
     approval_bypass: Option<bool>,
     prompt_args: Option<crate::exec::ExecArgs>,
+    continuation: Option<(&str, char)>,
 ) -> anyhow::Result<()> {
     let mut tpl = load_template(std::env::var_os("TELEKINESIS_TEMPLATE").as_deref())?;
 
@@ -634,10 +648,29 @@ fn run_tui_with_prompt(
     // subscription, session, approvals, and runtime are ready. It records the
     // request in the transcript and starts Rotary's existing prompt loop once.
     if let Some(prompt) = prompt_args.and_then(|args| args.prompt) {
-        app.input = prompt;
-        app.submit_prompt(&agent, event_tx.clone());
+        if let Some((answer, first)) = continuation {
+            // The exchange is already in terminal scrollback. Seed context without replaying actions.
+            let agent = agent.try_lock()?;
+            for message in [
+                rx4::provider::Message::user(prompt),
+                rx4::provider::Message::assistant(answer),
+            ] {
+                #[cfg(feature = "pi-compat")]
+                app.append_session(PiEntryType::Message {
+                    role: message.role,
+                    content: message.content.clone(),
+                    tool_call_id: None,
+                });
+                agent.append_message(message);
+            }
+            app.insert_at_cursor(&first.to_string());
+        } else {
+            app.input = prompt;
+            app.submit_prompt(&agent, event_tx.clone());
+        }
     }
 
+    let mut follow_up = None;
     loop {
         let mut pending = Vec::new();
         if let Some(rx) = app.event_rx.as_mut() {
@@ -646,7 +679,18 @@ fn run_tui_with_prompt(
             }
         }
         for event in pending {
+            let idle = matches!(event, AppEvent::Idle);
+            if matches!(event, AppEvent::PromptFailed { .. }) || app.cancellation_requested {
+                follow_up = None;
+            }
             app.handle_event(event);
+            if idle
+                && follow_up
+                    .take()
+                    .is_some_and(|draft: String| draft == app.input)
+            {
+                app.submit_prompt(&agent, event_tx.clone());
+            }
         }
         app.poll_pending_plan_approvals();
         app.poll_pending_approvals();
@@ -713,6 +757,13 @@ fn run_tui_with_prompt(
             )?;
         }
         app.prepare_frame(&mut tpl, width, height);
+        if let Some(draft) = &follow_up {
+            if draft == &app.input {
+                tpl.set("activity", "follow-up queued");
+            } else {
+                follow_up = None;
+            }
+        }
         terminal.draw(|f| {
             if let Err(e) = tpl.draw_if_changed(f, f.area()) {
                 use crepuscularity_tui::ratatui::style::Style;
@@ -907,12 +958,18 @@ fn run_tui_with_prompt(
                         (code, modifiers) if approval_shortcut(&app, code, modifiers) => {
                             app.set_tool_approval_bypass(!app.tool_approval_bypassed());
                         }
-                        (KeyCode::Enter, _) => {
+                        // Enter typed before the raw-mode handoff arrives as LF (Ctrl+J).
+                        (KeyCode::Enter, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
                             if app.selecting_model {
                                 app.choose_model();
                                 continue;
                             }
                             if app.busy {
+                                if !app.input.trim().is_empty()
+                                    && !app.input.trim_start().starts_with('/')
+                                {
+                                    follow_up = Some(app.input.clone());
+                                }
                                 continue;
                             }
                             // Complete the highlighted suggestion first so
