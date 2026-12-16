@@ -72,13 +72,19 @@ def timeout(signum, frame):
     raise TimeoutError("tk exceeded 15 seconds")
 
 
-def measure(command, env, work):
+def measure(command, env, work, stdin=subprocess.DEVNULL):
     # Files avoid pipe backpressure. Blocking wait4 gives this PID's counters
     # without adding polling latency or carrying forward previous RSS maxima.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         start = time.perf_counter()
         with subprocess.Popen(
-            command, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err
+            command,
+            cwd=work,
+            env=env,
+            stdin=stdin,
+            stdout=out,
+            stderr=err,
+            close_fds=work is not None,
         ) as child:
             signal.alarm(15)
             try:
@@ -91,11 +97,13 @@ def measure(command, env, work):
             finally:
                 signal.alarm(0)
         err.seek(0)
-        check(child.returncode == 0, f"exit {child.returncode}: {err.read()!r}")
+        stderr = err.read()
+        check(child.returncode == 0, f"exit {child.returncode}: {stderr!r}")
         out.seek(0)
         cpu = usage.ru_utime + usage.ru_stime
         rss = usage.ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
-        return out.read().decode(), (wall * 1000, cpu * 1000, rss)
+        output = out.read() or (stderr if command[-1] == "--version" else b"")
+        return output.decode(), (wall * 1000, cpu * 1000, rss)
 
 
 def sample(binary, server, case):
