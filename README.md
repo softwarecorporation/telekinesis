@@ -161,6 +161,15 @@ cd ui/tui && cargo build --release
 # binary: ui/tui/target/release/tk
 ```
 
+For a local build that runs only on macOS 27 or later, use Xcode 27 or
+newer and run this from `ui/tui`. The same `tk` includes all features and
+loads the native search and computer-use frameworks on first use. Omit the
+deployment target when building for older Macs.
+
+```bash
+MACOSX_DEPLOYMENT_TARGET=27.0 cargo build --locked --release --features full --bin tk
+```
+
 ## UI surfaces
 
 - **TUI** (`ui/tui`) — primary
