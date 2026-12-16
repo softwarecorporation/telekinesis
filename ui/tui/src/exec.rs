@@ -318,7 +318,7 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         .find(|message| {
             matches!(message.role, Role::Assistant) && !message.content.trim().is_empty()
         })
-        .map(|message| message.content.trim().to_string())
+        .map(|message| message.content.trim_end().to_string())
         .unwrap_or_default();
 
     if json {

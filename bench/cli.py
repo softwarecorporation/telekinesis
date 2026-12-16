@@ -124,13 +124,17 @@ def sample(binary, server, case):
         }
         server.case = case
         server.posts = []
-        server.answer = "FILE-" + secrets.token_hex(12) if case == "read" else "READY"
+        server.answer = (
+            "FILE-" + secrets.token_hex(12)
+            if case == "read"
+            else "    if ready:\n        return True"
+        )
         if case == "read":
             (work / "evidence.txt").write_text(server.answer + "\n")
         prompt = (
             "Read evidence.txt and return its only line."
             if case == "read"
-            else "Reply READY."
+            else "Reply with an indented Python function body."
         )
         args = (
             ["--version"]
