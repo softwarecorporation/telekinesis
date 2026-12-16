@@ -88,8 +88,9 @@ tk summarize this repo > summary.txt   # headless; no classification
 
 The selected main model can answer a self-contained factual question in the
 routing call itself. On Unix, it can also select a local demonstration of `ls`
-or `pwd`. For example, `tk how do I list files` can print `Use ls` followed by
-the current directory listing. TK sends no output back to the model. These
+or `pwd`. For example, `tk how do I list files` asks the model to explain `ls`
+in one sentence, then prints the current directory listing locally. TK sends
+no output back to the model. These
 demonstrations accept no model-supplied arguments or shell text. Tasks needing
 other tools or context continue through Rotary. Explicit provider and model
 options override the saved main selection.

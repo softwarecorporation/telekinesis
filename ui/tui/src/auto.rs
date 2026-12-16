@@ -12,8 +12,8 @@ enum Presentation {
     Oneshot {},
     Interactive {},
     Answer { answer: String },
-    Ls {},
-    Pwd {},
+    Ls { answer: String },
+    Pwd { answer: String },
 }
 
 const MAX_ANSWER: usize = 1024;
@@ -29,18 +29,21 @@ fn parse_route(arguments: &str, allow_answer: bool) -> anyhow::Result<Presentati
     let route = serde_json::from_str(arguments).or_else(|_| {
         serde_json::from_str(arguments).map(|AnswerOnly { answer }| Presentation::Answer { answer })
     })?;
-    if matches!(route, Presentation::Ls {} | Presentation::Pwd {}) {
-        anyhow::ensure!(allow_answer && cfg!(unix), "local display unavailable");
-    }
-    if let Presentation::Answer { answer } = &route {
-        anyhow::ensure!(
-            allow_answer
-                && !answer.trim().is_empty()
-                && answer.chars().count() <= MAX_ANSWER
-                && !answer.chars().any(char::is_control),
-            "invalid direct answer"
-        );
-    }
+    let answer = match &route {
+        Presentation::Ls { answer } | Presentation::Pwd { answer } => {
+            anyhow::ensure!(cfg!(unix), "local display unavailable");
+            answer
+        }
+        Presentation::Answer { answer } => answer,
+        _ => return Ok(route),
+    };
+    anyhow::ensure!(
+        allow_answer
+            && !answer.trim().is_empty()
+            && answer.chars().count() <= MAX_ANSWER
+            && !answer.chars().any(char::is_control),
+        "invalid direct answer"
+    );
     Ok(route)
 }
 
@@ -61,7 +64,7 @@ async fn presentation(
         system.push_str(DIRECT);
         properties["mode"]["enum"] = serde_json::json!(["oneshot", "interactive", "answer"]);
         if cfg!(unix) {
-            system.push_str(" For a basic directory listing or a question about how to list files, return {\"mode\":\"ls\"}. For showing or learning how to show the working directory, return {\"mode\":\"pwd\"}. TK prints the command tip and its live output locally. Omit answer for these modes. Use answer instead for explanation only when the user opts out of a demonstration. Use oneshot for specific paths, flags, filtering, analysis or further actions.");
+            system.push_str(" For basic requests to list files or show the working directory, including how-to questions, choose mode ls or pwd respectively. Include answer: one short plain-text sentence naming the command and explaining what it does for this request. TK displays the live output below it, so never predict the output. Use mode answer if the user wants no demonstration, or oneshot for specific paths, flags, filtering, analysis or further actions.");
             properties["mode"]["enum"] =
                 serde_json::json!(["oneshot", "interactive", "answer", "ls", "pwd"]);
         }
@@ -184,14 +187,14 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
     match route {
         Presentation::Oneshot {} => crate::exec::run_short(args),
         Presentation::Interactive {} => crate::tui::run_tui_prompt(args),
-        Presentation::Ls {} => {
-            println!("Use ls");
+        Presentation::Ls { answer } => {
+            println!("{}", answer.trim());
             let status = std::process::Command::new("/bin/ls").arg("-q").status()?;
             anyhow::ensure!(status.success(), "ls failed ({status})");
             Ok(())
         }
-        Presentation::Pwd {} => {
-            println!("Use pwd");
+        Presentation::Pwd { answer } => {
+            println!("{}", answer.trim());
             println!(
                 "{}",
                 std::env::current_dir()?
@@ -348,7 +351,10 @@ mod tests {
 
     #[test]
     fn local_output_requires_an_explicit_fixed_mode() {
-        for call in [r#"{"mode":"ls"}"#, r#"{"mode":"pwd"}"#] {
+        for call in [
+            r#"{"mode":"ls","answer":"List files here with ls."}"#,
+            r#"{"mode":"pwd","answer":"Run pwd to print this location."}"#,
+        ] {
             assert_eq!(parse_route(call, true).is_ok(), cfg!(unix));
             assert!(parse_route(call, false).is_err());
         }
@@ -357,7 +363,9 @@ mod tests {
     #[test]
     fn invalid_routes_never_authorize_execution_or_print_controls() {
         for call in [
-            r#"{"mode":"ls","path":"/"}"#,
+            r#"{"mode":"ls"}"#,
+            r#"{"mode":"pwd","answer":"\u001b[2J"}"#,
+            r#"{"mode":"ls","answer":"List files.","path":"/"}"#,
             r#"{"mode":"ls; touch bad"}"#,
             r#"{"answer":"oops","command":"ls"}"#,
             r#"{"answer":"a\u001b[2J"}"#,
