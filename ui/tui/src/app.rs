@@ -625,6 +625,7 @@ pub(crate) struct App {
     /// Fully-qualified MCP tool names registered at startup (`mcp__server__tool`).
     pub(crate) mcp_tools: Vec<String>,
     pub(crate) mcp_connecting: bool,
+    pub(crate) pending_mcp_prompt: Option<String>,
     /// True while background provider setup is still connecting; prompts
     /// submitted in this window are queued instead of erroring.
     pub(crate) providers_connecting: bool,
@@ -754,6 +755,7 @@ impl App {
             agent_mode: "coding".to_string(),
             mcp_tools: Vec::new(),
             mcp_connecting: false,
+            pending_mcp_prompt: None,
             providers_connecting: false,
             models_refreshing_until: None,
             provider_models: HashMap::new(),
@@ -1086,6 +1088,11 @@ impl App {
 
     pub(crate) fn cancel_turn(&mut self) {
         if !self.busy {
+            return;
+        }
+        if self.pending_mcp_prompt.take().is_some() {
+            self.busy = false;
+            self.cancellation_requested = true;
             return;
         }
         if self.permission_prompt {
@@ -1583,6 +1590,9 @@ impl App {
         if self.cancellation_requested {
             return "cancelling";
         }
+        if self.pending_mcp_prompt.is_some() {
+            return "connecting MCP";
+        }
         if self.permission_prompt || self.plan_prompt {
             return "approval";
         }
@@ -1640,9 +1650,23 @@ impl App {
 
         self.spinner_start = Instant::now();
         self.busy = true;
+        if self.mcp_connecting {
+            self.pending_mcp_prompt = Some(text);
+            return;
+        }
+        self.run_prompt(text, agent, tx);
+    }
+
+    pub(crate) fn run_prompt(
+        &self,
+        text: String,
+        agent: &Arc<Mutex<Agent>>,
+        tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    ) {
         let agent = agent.clone();
         tokio::spawn(async move {
             let mut agent = agent.lock().await;
+            host::load_skills(&mut agent);
             crate::harness::sync_prewalk_model(&mut agent);
             let result = agent.prompt(&text).await;
             crate::harness::sync_prewalk_model(&mut agent);
@@ -3997,6 +4021,18 @@ mod tests {
         assert!(app.busy);
         app.handle_event(super::AppEvent::Idle);
         assert!(!app.busy);
+    }
+
+    #[test]
+    fn cancelling_before_mcp_connects_discards_the_pending_turn() {
+        let mut app = App::new();
+        app.mcp_connecting = true;
+        app.pending_mcp_prompt = Some("do not run".into());
+        app.busy = true;
+        app.cancel_turn();
+        assert!(app.pending_mcp_prompt.is_none());
+        assert!(!app.busy);
+        assert!(app.mcp_connecting);
     }
 
     #[test]

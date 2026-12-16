@@ -347,15 +347,12 @@ fn run_tui_with_prompt(
         None
     };
 
-    let discover = rt.spawn(discover_mcp_tools());
+    let mut discover = cfg!(feature = "mcp").then(|| rt.spawn(discover_mcp_tools()));
     let mut providers = setup_providers(&rt);
     if providers.is_empty() {
         run_login(Some(choose_provider()?))?;
         providers = setup_providers(&rt);
     }
-    let (mcp_specs, mcp_errors) = rt
-        .block_on(discover)
-        .map_err(|error| anyhow::anyhow!("MCP discover failed: {error}"))?;
     #[cfg(feature = "pi-compat")]
     let session_dir = pi::pi_sessions_dir(&std::env::current_dir()?);
     #[cfg(feature = "pi-compat")]
@@ -403,6 +400,18 @@ fn run_tui_with_prompt(
     // Persisted preferences are the source of truth for model/scope/effort;
     // they win over the per-session resume so changes stick across restarts.
     let prefs = load_prefs();
+    // Extension registration checks for collisions against the native MCP names.
+    let extensions_enabled = prefs
+        .plugins
+        .pi_extensions
+        .as_ref()
+        .is_some_and(|p| p.enabled);
+    let (mcp_specs, mcp_errors) =
+        if let Some(task) = discover.take_if(|task| extensions_enabled || task.is_finished()) {
+            rt.block_on(task)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let mut model_mode = prefs.plugins.resolve(&providers)?;
     let preferred_model = prefs.model.clone().or(resumed_model);
     let mut pinned = preferred_model.is_some() || model_mode.main.is_some();
@@ -485,7 +494,7 @@ fn run_tui_with_prompt(
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AppEvent>();
 
     let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (mut agent, subagent_manager) = host::build_agent(
+    let (mut agent, subagent_manager) = host::build_session(
         Some(provider.clone()),
         &model,
         &effort,
@@ -518,7 +527,8 @@ fn run_tui_with_prompt(
     subagent_manager
         .lock()
         .set_tools(approver.gate_subagent_tools(agent.tools.clone()));
-    agent.set_approver(Arc::new(approver));
+    let approver = Arc::new(approver);
+    agent.set_approver(approver.clone());
 
     // rx4 owns the plan gate and the wait; the TUI only presents the bounded
     // proposal and returns the user's decision. Plan approval is opt-in:
@@ -545,6 +555,8 @@ fn run_tui_with_prompt(
     subscribe_agent_events(&mut agent, event_tx.clone());
 
     let cancellation = agent.cancellation_handle();
+    #[cfg(feature = "mcp")]
+    let tools = agent.tools.clone();
     let agent = Arc::new(Mutex::new(agent));
     #[cfg(feature = "mcp")]
     let mcp_names: Vec<String> = mcp_specs
@@ -568,7 +580,7 @@ fn run_tui_with_prompt(
         .map(|scope| scope.name().to_string())
         .unwrap_or_else(|| "coding".to_string());
     app.mcp_tools = mcp_names;
-    app.mcp_connecting = false;
+    app.mcp_connecting = discover.is_some();
     #[cfg(feature = "pi-compat")]
     {
         let load_status = loaded_session
@@ -623,7 +635,7 @@ fn run_tui_with_prompt(
     app.approval_mode = Some(approval_mode);
     app.usage = model_mode.usage.clone();
     app.separate_child_model = model_mode.has_subagent_model();
-    app.subagent_manager = Some(subagent_manager);
+    app.subagent_manager = Some(subagent_manager.clone());
     app.prefs_enabled = true;
     #[cfg(feature = "pi-compat")]
     let pi_ui = pi_extensions.as_ref().map(|runtime| runtime.enable_ui());
@@ -672,6 +684,23 @@ fn run_tui_with_prompt(
 
     let mut follow_up = None;
     loop {
+        #[cfg(feature = "mcp")]
+        if let Some(task) = discover.take_if(|task| task.is_finished()) {
+            let (specs, errors) = rt.block_on(task)?;
+            if !specs.is_empty() {
+                crate::tools::register_mcp_tools(&tools, &specs);
+                let gated = approver.gate_subagent_tools(tools.clone());
+                subagent_manager.lock().set_tools(gated);
+                app.mcp_tools = specs.into_iter().map(|spec| spec.full_name).collect();
+            }
+            for error in errors {
+                app.handle_event(AppEvent::Error(error));
+            }
+            app.mcp_connecting = false;
+            if let Some(text) = app.pending_mcp_prompt.take() {
+                app.run_prompt(text, &agent, event_tx.clone());
+            }
+        }
         let mut pending = Vec::new();
         if let Some(rx) = app.event_rx.as_mut() {
             while let Ok(event) = rx.try_recv() {
