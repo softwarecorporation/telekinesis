@@ -1,6 +1,40 @@
 # TK benchmarks
 
-TK finished a scripted local reply fastest in this run. FX used less memory and printed its version fastest. The separate HumanEval run tests models directly, not the five agents' ability to solve repository tasks.
+TK finished a scripted local reply and a file read faster than FX. FX printed its version fastest. A separate five-client coding pilot exposed a bug in how TK printed indented code.
+
+## TK and FX: fresh processes, warm OS caches
+
+| Build | Version ms | Reply ms | Read ms | Reply peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| TK default before | 6.72 | 9.22 | 9.91 | 10.00 |
+| TK default after | 3.04 | 5.15 | 6.25 | 5.89 |
+| TK full before | 7.50 | 10.03 | 11.09 | 11.31 |
+| TK full after | 7.58 | 9.84 | 10.83 | 11.38 |
+| FX 0.0.5 | 2.85 | 21.66 | 35.10 | 6.41 |
+
+[30 rotating rounds](fx-macos-arm64.jsonl), medians excluding round 0, same machine and timing method as below. Read requires two requests: the CLI must return a random file's contents in a tool result before printing the exact answer. A local server scripts the tool call and reply. No remote inference. The ranges for the full builds overlap substantially. The default binary now links only libSystem; the full build still uses Apple frameworks for optional features.
+
+Build `c870bf3` and `7a4f172` in `ui/tui` with `cargo build --locked --release --bin tk`, with and without `--features full`. Save each binary under the names below. These are local builds, not the public download. The final build includes the output fix below as well as the linker change.
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' python3 -B bench/compare.py --fx default-old default-final full-old full-final
+```
+
+## Five clients, one model: single-turn pilot
+
+| CLI | Passed | After indentation adjustment |
+| --- | ---: | ---: |
+| TK 0.6.28 (public) | 5/9 | 9/9 |
+| FX | 9/9 | 9/9 |
+| Pi | 9/9 | 9/9 |
+| Codex CLI | 8/9 | 8/9 |
+| OpenCode | 6/9 | 7/9 |
+
+[All 45 outcomes](pilot-results.jsonl). We took every twentieth HumanEval problem starting at 0, gave each CLI the same function prompt, and graded stdout with the WASI tests below. The [adapter](pilot.py) kept each client's text instructions, mapped developer messages to system text, normalized temporary paths and sent no tools. Clients used the local fixture model label; Z.AI reported GLM-5.3 on all 45 calls. Each got one attempt with temperature 0, thinking disabled and a 2,048-token cap. This small sample tests prompt construction and output handling, not repository edits, tool choice or overall agent quality.
+
+TK stripped indentation from the first line, even when the server returned a known-good reference answer. All four syntax failures passed the separate indentation check described below. The fixed full build passed all nine **reference-answer controls** without adjustment. That is not a new live score.
+
+To reproduce on macOS, use the WASI setup below, put `HumanEval.jsonl.gz` and a trusted `tk` executable in a fresh directory, and put the other four CLIs and Node on PATH. Run `python3 -B bench/pilot.py DIRECTORY --capture` offline. Inspect the five JSON templates for private context before running `python3 -B bench/pilot.py DIRECTORY --live`. This sends matching text to Z.AI using 45 coding-plan requests. Keep the resulting prompts and completions private.
 
 ## Five CLIs, one local reply
 

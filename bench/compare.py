@@ -25,7 +25,24 @@ class Reply(Provider):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.posts.append((self.path, data))
         text = self.server.answer
-        if self.path == "/v1/chat":
+        if (
+            self.path == "/v1/chat"
+            and self.server.case == "read"
+            and len(self.server.posts) == 1
+        ):
+            events = [
+                dict(
+                    type="tool-call",
+                    toolCallId="call_1",
+                    toolName="read_file",
+                    input=json.dumps(dict(path="evidence.txt")),
+                ),
+                dict(
+                    type="finish",
+                    finishReason=dict(unified="tool-calls", raw="tool_calls"),
+                ),
+            ]
+        elif self.path == "/v1/chat":
             events = [
                 dict(type="text-delta", id="0", delta=text),
                 dict(type="finish", finishReason=dict(unified="stop", raw="stop")),
@@ -145,6 +162,11 @@ def sample(name, binary, server, version):
             inp.seek(0)
         server.posts = []
         server.answer = "READY-" + secrets.token_hex(6)
+        read = not version and server.case == "read"
+        if read:
+            check(name in ("tk", "fx"), "unsupported read protocol")
+            args[-1] = "Read evidence.txt and return its only line."
+            (work / "evidence.txt").write_text(server.answer + "\n")
         # chdir before timing so macOS can use posix_spawn instead of forking Python.
         with contextlib.chdir(work):
             stdout, metrics = measure([binary, *args], env, None, inp)
@@ -153,6 +175,18 @@ def sample(name, binary, server, version):
                 not server.posts and stdout.strip() and len(stdout.splitlines()) == 1,
                 repr(stdout),
             )
+        elif read:
+            check(len(server.posts) == 2, str([p for p, _ in server.posts]))
+            first, second = (body for _, body in server.posts)
+            messages = second["prompt" if name == "fx" else "messages"]
+            check(
+                args[-1] in str(first) and server.answer not in str(first), "bad prompt"
+            )
+            check(
+                any(m["role"] == "tool" and server.answer in str(m) for m in messages),
+                "missing file contents in tool result",
+            )
+            check(stdout.strip() == server.answer, repr(stdout))
         else:
             check(len(server.posts) == 1, str([p for p, _ in server.posts]))
             path, body = server.posts[0]
@@ -165,34 +199,40 @@ def sample(name, binary, server, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tk", type=Path)
+    parser.add_argument("tk", type=Path, nargs="+")
+    parser.add_argument(
+        "--fx",
+        action="store_true",
+        help="compare TK builds with FX, including file reads",
+    )
     args = parser.parse_args()
+    if not args.fx and len(args.tk) != 1:
+        parser.error("use --fx for multiple TK builds")
     clients = {
-        "tk": str(args.tk.resolve(strict=True)),
-        **{k: shutil.which(k) for k in ["pi", "fx", "opencode", "codex"]},
+        p.name if args.fx else "tk": ("tk", str(p.resolve(strict=True)))
+        for p in args.tk
     }
+    if len(clients) != len(args.tk) or "fx" in clients:
+        parser.error("give each TK build a distinct filename other than fx")
+    for name in (["fx"] if args.fx else ["pi", "fx", "opencode", "codex"]):
+        clients[name] = (name, shutil.which(name))
     signal.signal(signal.SIGALRM, timeout)
     with HTTPServer(("127.0.0.1", 0), Reply) as server:
-        server.case = "answer"
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        for r in range(16):
+        for r in range(31 if args.fx else 16):
             names = list(clients)
             start = r % len(names)
             for name in names[start:] + names[:start]:
-                version, label = sample(name, clients[name], server, True)
-                answer, _ = sample(name, clients[name], server, False)
-                print(
-                    json.dumps(
-                        dict(
-                            round=r,
-                            cli=name,
-                            version=label,
-                            start=version,
-                            answer=answer,
-                        )
-                    ),
-                    flush=True,
+                server.case = "answer"
+                version, label = sample(*clients[name], server, True)
+                answer, _ = sample(*clients[name], server, False)
+                row = dict(
+                    round=r, cli=name, version=label, start=version, answer=answer
                 )
+                if args.fx:
+                    server.case = "read"
+                    row["read"], _ = sample(*clients[name], server, False)
+                print(json.dumps(row), flush=True)
 
 
 if __name__ == "__main__":
