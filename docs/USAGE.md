@@ -90,8 +90,8 @@ The selected main model can answer a self-contained factual question in the
 routing call itself. On Unix, it can also select a local demonstration of `ls`
 or `pwd`. For example, `tk how do I list files` asks the model to explain `ls`
 in one sentence, then prints the current directory listing locally. TK sends
-no output back to the model. These
-demonstrations accept no model-supplied arguments or shell text. Tasks needing
+no output back to the model. These demonstrations accept no model-supplied
+arguments or shell text. Tasks needing
 other tools or context continue through Rotary. Explicit provider and model
 options override the saved main selection.
 The classifier selects presentation from the intended workflow, not keyword
@@ -99,10 +99,14 @@ heuristics or prompt length. The host bounds the call with a 15-second timeout.
 An invalid response, provider error, or timeout prints a notice and opens the
 interactive TUI with the original prompt.
 
+While TK works, one terminal line shows the current activity, elapsed time and
+model. It clears before the result or a Yes/No question. Redirected output and
+JSON runs do not include this live status.
+
 | presentation | behavior |
 |---|---|
 | Direct | Prints a short answer and any local demonstration, then exits without a second inference. |
-| Short | Uses the existing Rotary loop, suppresses routine tool and progress output, prints the final result, and exits. Errors remain visible. |
+| Short | Uses the existing Rotary loop, shows activity in place, prints the final result, and exits. Errors remain visible. |
 | Interactive | Opens the existing TUI, submits the initial prompt exactly once, and stays open for follow-up work. |
 
 Short runs can use `ask_user` for an optional follow-up action. Its native

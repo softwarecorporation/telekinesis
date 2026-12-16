@@ -1,5 +1,7 @@
 //! Natural-language CLI entry: select a presentation, then use the existing host.
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use rx4::provider::{Message, Provider, StreamEvent};
@@ -104,7 +106,69 @@ async fn presentation(
     anyhow::bail!("presentation response incomplete")
 }
 
+pub(crate) struct Progress {
+    started: Instant,
+    model: String,
+    activity: parking_lot::Mutex<String>,
+}
+
+impl Progress {
+    fn draw(&self, activity: &str) {
+        if !std::io::stderr().is_terminal() {
+            return;
+        }
+        let width = crossterm::terminal::size()
+            .unwrap_or((80, 0))
+            .0
+            .saturating_sub(1) as usize;
+        let line = if activity.is_empty() {
+            String::new()
+        } else {
+            let seconds = self.started.elapsed().as_secs_f32();
+            let label = format!("{activity} · {seconds:.1}s · {}", self.model);
+            label
+                .chars()
+                .filter(|c| c.is_ascii_graphic() || matches!(c, ' ' | '·'))
+                .take(width)
+                .collect()
+        };
+        let _ = write!(std::io::stderr().lock(), "\r\x1b[2K{line}");
+    }
+
+    pub(crate) fn set(&self, label: &str) {
+        let mut activity = self.activity.lock();
+        if activity.as_str() != label {
+            label.clone_into(&mut activity);
+            self.draw(label);
+        }
+    }
+
+    pub(crate) async fn during<F: std::future::Future>(
+        &self,
+        activity: &str,
+        work: F,
+    ) -> F::Output {
+        self.set(activity);
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                result = &mut work => {
+                    self.set("");
+                    return result;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                    let activity = self.activity.lock();
+                    if !activity.is_empty() {
+                        self.draw(&activity);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
+    let started = Instant::now();
     if args.help || args.json || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()
     {
         return crate::exec::run_exec(args);
@@ -168,13 +232,18 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
         .as_deref()
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("empty prompt"))?;
-    let result = rt.block_on(async {
+    let progress = Arc::new(Progress {
+        started,
+        model: model.clone(),
+        activity: Default::default(),
+    });
+    let result = rt.block_on(progress.during("Reading request", async {
         tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            Duration::from_secs(15),
             presentation(provider.client.as_ref(), &model, prompt, allow_answer),
         )
         .await
-    });
+    }));
     // A failed classifier must not silently choose unattended execution.
     let route = match result {
         Ok(Ok(route)) => route,
@@ -185,7 +254,7 @@ pub(crate) fn run_auto(mut args: ExecArgs) -> anyhow::Result<()> {
     };
     drop(rt);
     match route {
-        Presentation::Oneshot {} => crate::exec::run_short(args),
+        Presentation::Oneshot {} => crate::exec::run_short(args, progress),
         Presentation::Interactive {} => crate::tui::run_tui_prompt(args),
         Presentation::Ls { answer } => {
             println!("{}", answer.trim());

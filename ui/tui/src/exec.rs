@@ -101,14 +101,18 @@ fn exec_failure(json: bool, message: &str, usage: Option<serde_json::Value>) -> 
 }
 
 pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
-    run(parsed, false)
+    run(parsed, None)
 }
 
-pub(crate) fn run_short(parsed: ExecArgs) -> anyhow::Result<()> {
-    run(parsed, true)
+pub(crate) fn run_short(
+    parsed: ExecArgs,
+    progress: Arc<crate::auto::Progress>,
+) -> anyhow::Result<()> {
+    run(parsed, Some(progress))
 }
 
-fn run(parsed: ExecArgs, short: bool) -> anyhow::Result<()> {
+fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow::Result<()> {
+    let short = progress.is_some();
     if parsed.help {
         exec_help();
         return Ok(());
@@ -242,8 +246,22 @@ fn run(parsed: ExecArgs, short: bool) -> anyhow::Result<()> {
         }
     }
 
+    let status = progress.clone();
     agent.subscribe(move |event: &Rx4Event| {
-        if short && !matches!(event, Rx4Event::Error(_)) {
+        if let Some(status) = &status {
+            match event {
+                Rx4Event::ToolExecutionStart(call) if call.name == "ask_user" => status.set(""),
+                Rx4Event::ToolExecutionStart(call) => status.set(&format!("Running {}", call.name)),
+                Rx4Event::TurnStart { .. } | Rx4Event::ToolExecutionEnd(_) => {
+                    status.set("Thinking")
+                }
+                Rx4Event::MessageDelta { .. } => status.set("Writing"),
+                Rx4Event::Error(message) => {
+                    status.set("");
+                    eprintln!("· error: {message}");
+                }
+                _ => {}
+            }
             return;
         }
         if let Some(surface) = event.host_surface() {
@@ -270,11 +288,18 @@ fn run(parsed: ExecArgs, short: bool) -> anyhow::Result<()> {
 
     sync_prewalk_model(&mut agent);
     let tail_from = session_jsonl_len(&workspace);
-    let mut result = rt.block_on(agent.prompt(&prompt));
+    let mut submit = || {
+        let work = agent.prompt(&prompt);
+        match &progress {
+            Some(status) => rt.block_on(status.during("Thinking", work)),
+            None => rt.block_on(work),
+        }
+    };
+    let mut result = submit();
     if let Err(error) = &result {
         if is_transient_provider_error(&error.to_string()) {
             eprintln!("· retrying once after transient provider error: {error}");
-            result = rt.block_on(agent.prompt(&prompt));
+            result = submit();
         }
     }
     #[cfg(feature = "pi-compat")]
