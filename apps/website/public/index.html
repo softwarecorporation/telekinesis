@@ -81,30 +81,32 @@ tk</pre>
       <p>Use one model for everything or <a href="https://github.com/softwarecorporation/telekinesis/blob/v0.6.28/docs/MODEL_MODE.md">choose separate models</a> for the main agent, background workers and a second opinion.</p>
     </section>
     <section>
-      <h2>LOCAL PERFORMANCE</h2>
-      <p>We ran TK v0.6.28 on an Apple M5 Pro with scripted replies from a local server. These times exclude the wait for an AI model.</p>
-      <table aria-label="Local performance, medians of 15 runs">
-        <thead><tr><th>Task</th><th>Elapsed</th><th>CPU time</th><th>Peak RAM</th></tr></thead>
+      <h2>CLI PERFORMANCE</h2>
+      <p>How long does each CLI take to start, print one reply and exit? We used a local server with scripted replies to exclude model latency.</p>
+      <table aria-label="Local reply, medians of 15 runs">
+        <thead><tr><th>CLI</th><th>Elapsed</th><th>CPU time</th><th>Peak RSS</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Version</th><td>13.0 ms</td><td>8.3 ms</td><td>6.6 MiB</td></tr>
-          <tr><th scope="row">Answer</th><td>17.4 ms</td><td>11.3 ms</td><td>9.9 MiB</td></tr>
-          <tr><th scope="row">Read file</th><td>18.6 ms</td><td>12.5 ms</td><td>10.4 MiB</td></tr>
+          <tr><th scope="row">TK</th><td>9.5 ms</td><td>6.8 ms</td><td>9.9 MiB</td></tr>
+          <tr><th scope="row">FX</th><td>22.4 ms</td><td>8.4 ms</td><td>6.4 MiB</td></tr>
+          <tr><th scope="row">Codex CLI</th><td>127.4 ms</td><td>148.7 ms</td><td>75.3 MiB</td></tr>
+          <tr><th scope="row">Pi</th><td>519.8 ms</td><td>688.7 ms</td><td>172.5 MiB</td></tr>
+          <tr><th scope="row">OpenCode</th><td>581.7 ms</td><td>1066.5 ms</td><td>346.2 MiB</td></tr>
         </tbody>
       </table>
-      <p class="sub">Median of 15 runs per task, including startup and exit.</p>
+      <p class="sub">Median of 15 runs each on an Apple M5 Pro. TK finished first. FX used the least memory.</p>
     </section>
     <section>
-      <h2>MODEL ACCURACY</h2>
-      <p>We asked each model to predict the output of the same 10 Python programs, then ran the code to check its answers.</p>
-      <table aria-label="Live Python tracing results">
-        <thead><tr><th>Model</th><th>Correct</th><th>Median time</th></tr></thead>
+      <h2>HUMANEVAL</h2>
+      <p>We tested the models directly on 164 Python programming problems. Each model had one attempt per problem.</p>
+      <table aria-label="HumanEval pass at one and indentation sensitivity">
+        <thead><tr><th>Model</th><th>Pass@1</th><th>Indent fixed</th></tr></thead>
         <tbody>
-          <tr><th scope="row">GLM-5.3</th><td>10/10</td><td>6.26 s</td></tr>
-          <tr><th scope="row">GLM-5.3 Flash</th><td>9/10</td><td>6.72 s</td></tr>
+          <tr><th scope="row">GLM-5.3</th><td>154/164</td><td>154/164</td></tr>
+          <tr><th scope="row">GLM-5.3 Flash</th><td>115/164</td><td>150/164</td></tr>
         </tbody>
       </table>
-      <p class="sub">Times include the network and model response. This small test covers code tracing only.</p>
-      <a href="https://github.com/softwarecorporation/telekinesis/tree/669d5ed024d282c6a199d31a1e9cb0631b2a7e36/bench">See the tests and results</a>
+      <p class="sub">Changing only indentation made 35 more Flash answers pass. The last column shows that separate check on the same answers.</p>
+      <a href="https://github.com/softwarecorporation/telekinesis/tree/1e943b5dce3f4b20de1fd2ca27eac24675905bb0/bench">See versions, methods and raw results</a>
     </section>
     <section>
       <h2>DEMO</h2>
