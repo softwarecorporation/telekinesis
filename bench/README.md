@@ -2,7 +2,28 @@
 
 TK finished a scripted local reply and a file read faster than FX. FX printed its version fastest. A separate five-client coding pilot exposed a bug in how TK printed indented code.
 
-## TK and FX: fresh processes, warm OS caches
+## TK 0.6.29 release
+
+We ran the Apple Silicon [release](https://github.com/softwarecorporation/telekinesis/releases/tag/v0.6.29) on an M5 Pro running macOS 27 on 2026-12-16. The unpacked binary's SHA-256 is `0448a078932b4d63781a68693564cd1838a5c9e902df08b63d098b0a2b95ab2a`. The local server returned a fresh random string and checked each reply. No remote model ran.
+
+| CLI | `--version` ms | Reply ms (min–max) | Reply CPU ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| TK 0.6.29 | 3.60 | 6.01 (4.31–6.83) | 4.46 | 5.86 |
+| FX 0.0.5 | 3.50 | 22.09 (21.29–25.11) | 9.38 | 6.42 |
+| Codex CLI 0.153.4 | 58.49 | 156.44 (120.67–182.56) | 156.59 | 75.06 |
+| Pi 0.73.1 | 630.41 | 697.24 (503.16–762.00) | 870.62 | 173.02 |
+| OpenCode 2.0.25 | 176.63 | 759.34 (550.89–968.14) | 1254.06 | 345.08 |
+
+[Five-client results](cli-0.6.29-macos-arm64.jsonl) show 15 measured rounds. A [separate 30-round run](fx-0.6.29-macos-arm64.jsonl) also checked that the client read a random file and sent its contents back before answering. Both tables report medians excluding warmup round 0. Compare clients within a table because system load varies between runs.
+
+| CLI | `--version` ms | Reply ms | File read ms | Reply peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| TK 0.6.29 | 3.15 | 5.22 | 6.19 | 5.86 |
+| FX 0.0.5 | 2.94 | 21.47 | 34.18 | 6.42 |
+
+Use the five-client command below with the downloaded `tk`. Add `--fx` before the binary path for the file-read comparison.
+
+## Earlier TK and FX development builds
 
 | Build | Version ms | Reply ms | Read ms | Reply peak MiB |
 | --- | ---: | ---: | ---: | ---: |
@@ -33,7 +54,7 @@ TK stripped indentation from the first line, even when the server returned a kno
 
 To reproduce on macOS, use the WASI setup below, put `HumanEval.jsonl.gz` and a trusted `tk` executable in a fresh directory, and put the other four CLIs and Node on PATH. Run `python3 -B bench/pilot.py DIRECTORY --capture` offline. Inspect the five JSON templates for private context before running `python3 -B bench/pilot.py DIRECTORY --live`. This sends matching text to Z.AI using 45 coding-plan requests. Keep the resulting prompts and completions private.
 
-## Five CLIs, one local reply
+## TK 0.6.28 and five-client methodology
 
 Measured 2026-12-16 on an Apple M5 Pro, macOS 27.0 arm64, Python 3.14.6, Node 22.23.1. The Mac was in normal use. These are installed versions, not necessarily the newest. TK is the public Apple Silicon binary, SHA-256 `fe0c55aa03d9dfd70a408b4281e79601ea0c1d88f371e85593f29395b735d09a`.
 
