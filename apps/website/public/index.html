@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>telekinesis · AI coding agent for your terminal</title>
+  <meta name="description" content="Ask TK to explain code, edit files and run tests from your terminal. Download a single binary for macOS or Linux.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #09090b;
+      color: #d4d4d8;
+      font-family: "Chivo Mono", ui-monospace, monospace;
+      font-size: 14px;
+      line-height: 1.6;
+      padding: 3rem 1.5rem;
+    }
+    main { max-width: 42rem; display: flex; flex-direction: column; gap: 2rem; overflow-wrap: anywhere; }
+    h1 { margin: 0; color: #f4f4f5; font-size: 1.125rem; font-weight: 600; letter-spacing: 0.025em; }
+    p { margin: 0; }
+    .sub { color: #a1a1aa; }
+    h2 { margin: 0 0 0.5rem; color: #f4f4f5; font-size: 0.875rem; font-weight: 500; }
+    .block { display: flex; flex-direction: column; gap: 0.25rem; }
+    pre, code {
+      font-family: inherit;
+      font-size: inherit;
+    }
+    pre {
+      margin: 0;
+      color: #a1a1aa;
+      white-space: pre-wrap;
+    }
+    a { color: #f4f4f5; text-underline-offset: 0.22em; }
+    a:hover { color: #fafafa; }
+    footer { color: #a1a1aa; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="block">
+      <h1 id="tk-heading">telekinesis</h1>
+      <p>TK is an AI coding agent for your terminal. Ask it to trace a bug, edit the files and run the tests in your repo.</p>
+    </header>
+    <section>
+      <h2>INSTALL</h2>
+      <pre>curl -fsSL https://tk.tsc.hk/install.sh | bash</pre>
+      <p class="sub">One binary for macOS or Linux (ARM64 and x86-64).</p>
+      <p><a href="https://github.com/softwarecorporation/telekinesis/releases/tag/v0.6.28">v0.6.28</a> · 3.4–3.9 MB to download, 6.6–8.4 MB unpacked.</p>
+    </section>
+    <section>
+      <h2>RUN</h2>
+      <div class="block">
+        <p>Sign in with your provider, then start a session in your repo.</p>
+        <pre>tk login openai
+tk</pre>
+        <p class="sub">Use <code>tk -c</code> to pick up where you left off.</p>
+      </div>
+    </section>
+    <section>
+      <h2>RUN ONE TASK</h2>
+      <pre>tk exec "Review my changes for missing tests"</pre>
+      <p class="sub">TK prints the answer and exits. Use this in scripts or CI.</p>
+    </section>
+    <section>
+      <h2>MODELS</h2>
+      <p>Use one model for everything or <a href="https://github.com/softwarecorporation/telekinesis/blob/v0.6.28/docs/MODEL_MODE.md">choose separate models</a> for the main agent, background workers and a second opinion.</p>
+    </section>
+    <section>
+      <h2>DEMO</h2>
+      <a href="/demo/">Try TK in your browser</a>
+    </section>
+    <section>
+      <h2>SOURCE</h2>
+      <div class="block">
+        <a href="https://github.com/softwarecorporation/telekinesis">Telekinesis on GitHub</a>
+        <a href="https://tsc.hk">The Software Company of Hong Kong</a>
+      </div>
+    </section>
+    <footer>MPL-2.0</footer>
+  </main>
+</body>
+</html>
