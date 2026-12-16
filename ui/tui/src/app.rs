@@ -1234,12 +1234,7 @@ impl App {
             } else {
                 0
             };
-        let status = format!(
-            "{} · {} · {}",
-            self.model_display(),
-            self.effort,
-            self.agent_mode
-        );
+        let status = tpl.context().get_str("model_status");
         tpl.set(
             "model_status_width",
             Line::raw(status)
@@ -1345,17 +1340,16 @@ impl App {
         let cursor_byte = self.cursor_byte();
         tpl.set("input_before", self.input[..cursor_byte].to_string());
         tpl.set("input_after", self.input[cursor_byte..].to_string());
-        tpl.set("model", self.model_display());
-        tpl.set(
-            "model_status_width",
-            Line::raw(format!(
-                "{} · {} · {}",
-                self.model_display(),
-                self.effort,
-                self.agent_mode
-            ))
-            .width() as i64,
-        );
+        let model = self.model_display();
+        let details = format!("{} · {}", self.effort, self.agent_mode);
+        let status = if self.busy {
+            details
+        } else {
+            format!("{model} · {details}")
+        };
+        tpl.set("model", model);
+        tpl.set("model_status_width", Line::raw(&status).width() as i64);
+        tpl.set("model_status", status);
         tpl.set("effort", self.effort.clone());
         tpl.set("input_color", effort_color(&self.effort));
         tpl.set("selecting_model", self.selecting_model);
@@ -1456,13 +1450,11 @@ impl App {
         );
         tpl.set("cursor", blink_cursor(self.cursor_start));
         tpl.set("prompt_char", self.prompt_char.clone());
-        // While the agent works, the prompt symbol itself becomes the
-        // activity indicator: braille spin frames in amber instead of `>`.
+        tpl.set("prompt_color", effort_color(&self.effort));
         if self.busy {
-            tpl.set("prompt_char", spinner_frame(self.spinner_start));
-            tpl.set("prompt_color", "amber-400");
-        } else {
-            tpl.set("prompt_color", effort_color(&self.effort));
+            tpl.set("activity", self.activity().to_owned());
+            tpl.set("elapsed", self.spinner_start.elapsed().as_secs() as i64);
+            tpl.set("active_model", self.model.clone());
         }
         tpl.set("agent_mode", self.agent_mode.clone());
         tpl.set("providers_connecting", self.providers_connecting);
@@ -1569,7 +1561,7 @@ impl App {
                 // surface it as a trail instead of a bare, duplicate caret.
                 mc.set(
                     "is_thinking",
-                    m.is_streaming && !m.is_tool && m.content.trim().is_empty(),
+                    !self.busy && m.is_streaming && !m.is_tool && m.content.trim().is_empty(),
                 );
                 let lines: Vec<TemplateContext> = m
                     .content
@@ -1585,6 +1577,28 @@ impl App {
             })
             .collect();
         tpl.set("messages", TemplateValue::List(msgs));
+    }
+
+    fn activity(&self) -> &str {
+        if self.cancellation_requested {
+            return "cancelling";
+        }
+        if self.permission_prompt || self.plan_prompt {
+            return "approval";
+        }
+        match self.messages.iter().rev().find(|m| m.is_streaming) {
+            Some(m) if m.is_tool => match m.tool_name.as_str() {
+                name if !name.is_empty()
+                    && name.len() <= 12
+                    && !name.contains(char::is_control) =>
+                {
+                    name
+                }
+                _ => "running tool",
+            },
+            Some(m) if !m.content.trim().is_empty() => "writing",
+            _ => "thinking",
+        }
     }
 
     pub(crate) fn submit_prompt(
@@ -1624,6 +1638,7 @@ impl App {
             return;
         }
 
+        self.spinner_start = Instant::now();
         self.busy = true;
         let agent = agent.clone();
         tokio::spawn(async move {
@@ -4199,6 +4214,46 @@ mod tests {
         app.close_config();
         assert!(!app.config.open);
         assert!(app.messages.iter().any(|m| m.role == "system"));
+    }
+
+    #[test]
+    fn busy_line_moves_model_out_of_footer_until_idle() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.model = "test-model-with-a-long-name".into();
+        app.busy = true;
+        app.spinner_start = Instant::now() - std::time::Duration::from_secs(42);
+        let mut template = load_template(None).unwrap();
+        let mut render = |app: &mut App, width| {
+            let height = app.inline_height(width, 24);
+            app.prepare_frame(&mut template, width, height);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(width as usize)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let rows = render(&mut app, 32);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].contains("thinking · 42s · test-model"), "{rows:?}");
+        assert!(rows[1].starts_with("> "));
+        assert_eq!(rows.join("\n").matches("test-model").count(), 1);
+
+        app.handle_rx4_event(rx4::agent::Event::MessageDelta {
+            delta: "Hello".into(),
+        });
+        assert_eq!(app.activity(), "writing");
+        app.handle_event(AppEvent::Idle);
+        let idle = render(&mut app, 80).join("\n");
+        assert!(!idle.contains("writing"));
+        assert!(idle.contains("test-model-with-a-long-name · high"));
     }
 
     #[test]
