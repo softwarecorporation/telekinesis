@@ -340,9 +340,25 @@ impl Provider for OpenAiApiKeyProvider {
 }
 
 pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredProvider, String)> {
-    let mut configured = Vec::new();
+    setup_providers_matching(rt, |_, _| true)
+}
 
-    if let Some(token) = saved_token("openai", rt) {
+pub(crate) fn setup_providers_matching(
+    rt: &tokio::runtime::Runtime,
+    include: impl Fn(&str, &str) -> bool,
+) -> Vec<(ConfiguredProvider, String)> {
+    let mut configured = Vec::new();
+    // Filter before loading credentials: saved_token can refresh an expired login.
+    let login = |id: &str, name: &str, account: &str| {
+        include(id, name)
+            .then(|| saved_token(account, rt))
+            .flatten()
+    };
+    let key = |id: &str, name: &str, vars: &[&str]| {
+        include(id, name).then(|| api_key(vars, id)).flatten()
+    };
+
+    if let Some(token) = login("openai-codex", "ChatGPT Codex", "openai") {
         configured.push((
             ConfiguredProvider {
                 id: "openai-codex".to_string(),
@@ -354,7 +370,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
     }
     // A stored or env API key is its own provider (`openai`), independent of
     // a ChatGPT Codex login (`openai-codex`).
-    if let Some(key) = api_key(&["OPENAI_API_KEY"], "openai") {
+    if let Some(key) = key("openai", "OpenAI", &["OPENAI_API_KEY"]) {
         configured.push((
             ConfiguredProvider {
                 id: "openai".to_string(),
@@ -370,7 +386,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
     // non-coding paas/v4 URL, so this explicit entry owns the id. Chat
     // streaming is tk-native: Z.ai bundles `usage` with the
     // `finish_reason: tool_calls` chunk, which rx4's parser drops.
-    if let Some(key) = api_key(&["ZAI_API_KEY"], "zai") {
+    if let Some(key) = key("zai", "Z.AI Coding Plan", &["ZAI_API_KEY"]) {
         configured.push((
             ConfiguredProvider {
                 id: "zai".to_string(),
@@ -389,7 +405,11 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
     // OpenCode Go — DeepSeek V4.1 Flash over chat/completions, Muse Spark
     // 1.3 Contributor over the Responses API (routed by model inside the
     // provider). Only these two Go models are wired.
-    if let Some(key) = api_key(&["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"], "opencode-go") {
+    if let Some(key) = key(
+        opencode_go::OPENCODE_GO_ID,
+        "OpenCode Go",
+        &["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"],
+    ) {
         configured.push((
             ConfiguredProvider {
                 id: opencode_go::OPENCODE_GO_ID.to_string(),
@@ -400,7 +420,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
         ));
     }
 
-    if let Some(token) = saved_token("claude", rt) {
+    if let Some(token) = login("anthropic", "Claude", "claude") {
         configured.push((
             ConfiguredProvider {
                 id: "anthropic".to_string(),
@@ -412,7 +432,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
             "claude-sonnet-4-5".to_string(),
         ));
     }
-    if let Some(token) = saved_token("kimi", rt) {
+    if let Some(token) = login("moonshot", "Kimi", "kimi") {
         configured.push((
             ConfiguredProvider {
                 id: "moonshot".to_string(),
@@ -428,7 +448,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
         ));
     }
 
-    if let Some(token) = saved_token("copilot", rt) {
+    if let Some(token) = login(crate::copilot::COPILOT_ID, "GitHub Copilot", "copilot") {
         configured.push((
             ConfiguredProvider {
                 id: crate::copilot::COPILOT_ID.to_string(),
@@ -460,6 +480,9 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
     ];
     configured.extend(key_or_login_providers.iter().filter_map(
         |(env_vars, login, base_url, id, name, model)| {
+            if !include(id, name) {
+                return None;
+            }
             api_key(env_vars, id)
                 .or_else(|| saved_token(login, rt))
                 .map(|key| {
@@ -483,6 +506,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
             // endpoint, Go key names, curated models); the catalog copies
             // still point at stale URLs and model lists.
             .filter(|spec| !matches!(spec.id, "openai" | "xai" | "google" | "zai" | "opencode-go"))
+            .filter(|spec| include(spec.id, spec.name))
             .filter_map(|spec| {
                 let key = provider_catalog::env_key(spec)?;
                 let client: Arc<dyn Provider> = match spec.api {
@@ -504,8 +528,9 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
                 ))
             }),
     );
-    if let Some(key) = std::env::var("OPENROUTER_API_KEY")
-        .ok()
+    if let Some(key) = include("openrouter", "OpenRouter")
+        .then(|| std::env::var("OPENROUTER_API_KEY").ok())
+        .flatten()
         .filter(|key| !key.is_empty())
     {
         configured.push((
@@ -640,6 +665,18 @@ mod tests {
         assert_eq!(openai_base_url(), "https://proxy.local/v1");
         let _blank = EnvVar::set("OPENAI_BASE_URL", Some("   "));
         assert_eq!(openai_base_url(), "https://api.openai.com/v1");
+    }
+
+    #[test]
+    fn provider_filter_skips_unrelated_logins_and_configured_keys() {
+        let _lock = env_lock();
+        let _selected = EnvVar::set("ZAI_API_KEY", Some("test-selected"));
+        let _other = EnvVar::set("OPENAI_API_KEY", Some("test-other"));
+        let rt = test_runtime();
+        // Any OAuth lookup would try to nest Runtime::block_on and panic.
+        let configured = rt.block_on(async { setup_providers_matching(&rt, |id, _| id == "zai") });
+        assert_eq!(configured.len(), 1);
+        assert_eq!(configured[0].0.id, "zai");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::harness::{apply_prewalk_exec_env, sync_prewalk_model};
 use crate::host::build_agent;
 use crate::host_events::{cli_line, EventExt};
 use crate::models::host_model_info;
-use crate::providers::setup_providers;
+use crate::providers::setup_providers_matching;
 use crate::tools::discover_mcp_tools;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -163,12 +163,17 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let providers = setup_providers(&rt);
     let plugins = crate::host::load_prefs().plugins;
-    let mut model_mode = plugins.resolve(&providers)?;
-    let mode_main = model_mode.main.as_ref().filter(|_| {
-        parsed.provider.is_none() && parsed.model.is_none() && requested_provider(None).is_none()
+    let requested = provider_query(parsed.provider.as_deref(), parsed.model.as_deref());
+    let use_mode_main = parsed.provider.is_none() && parsed.model.is_none() && requested.is_none();
+    let mode = plugins.model_mode.as_ref().filter(|mode| mode.enabled);
+    let query = requested.as_deref().or_else(|| {
+        let main = mode.filter(|_| use_mode_main)?.main.as_ref()?;
+        Some(main.provider.as_str())
     });
+    let providers = setup_providers_matching(&rt, provider_filter(query, mode));
+    let mut model_mode = plugins.resolve(&providers)?;
+    let mode_main = model_mode.main.as_ref().filter(|_| use_mode_main);
     let Some((configured, default_model)) = pick_configured_provider(
         providers,
         parsed
@@ -452,10 +457,37 @@ fn requested_provider(explicit: Option<&str>) -> Option<String> {
         })
 }
 
-fn provider_matches(id: &str, name: &str, query: &str) -> bool {
-    crate::provider_catalog::find(query).is_some_and(|spec| spec.id == id)
-        || id.eq_ignore_ascii_case(query)
-        || name.eq_ignore_ascii_case(query)
+fn provider_query(explicit_provider: Option<&str>, explicit_model: Option<&str>) -> Option<String> {
+    requested_provider(explicit_provider).or_else(|| {
+        explicit_model
+            .and_then(crate::provider_catalog::infer_from_model)
+            .map(|spec| spec.id.to_string())
+    })
+}
+
+fn provider_filter<'a>(
+    query: Option<&'a str>,
+    mode: Option<&'a crate::model_mode::ModelMode>,
+) -> impl Fn(&str, &str) -> bool + 'a {
+    // Without a request, selection depends on the full sorted provider list.
+    // Even an overridden main role must still pass Plugins::resolve validation.
+    let canonical = query
+        .and_then(crate::provider_catalog::find)
+        .map(|spec| spec.id);
+    let roles = mode.map(|mode| {
+        [&mode.main, &mode.oracle, &mode.subagents].map(|role| {
+            role.as_ref().map(|target| {
+                crate::provider_catalog::find(&target.provider)
+                    .map(|spec| spec.id)
+                    .unwrap_or(&target.provider)
+            })
+        })
+    });
+    move |id, name| {
+        query.is_none_or(|q| {
+            canonical == Some(id) || id.eq_ignore_ascii_case(q) || name.eq_ignore_ascii_case(q)
+        }) || roles.is_some_and(|ids| ids.contains(&Some(id)))
+    }
 }
 
 pub(crate) fn pick_configured_provider(
@@ -463,28 +495,18 @@ pub(crate) fn pick_configured_provider(
     explicit_provider: Option<&str>,
     explicit_model: Option<&str>,
 ) -> Option<(crate::app::ConfiguredProvider, String)> {
-    let requested = requested_provider(explicit_provider).or_else(|| {
-        explicit_model
-            .and_then(crate::provider_catalog::infer_from_model)
-            .map(|spec| spec.id.to_string())
-    });
-    if let Some(query) = requested {
-        return providers
-            .into_iter()
-            .find(|(provider, _)| provider_matches(&provider.id, &provider.name, &query));
-    }
-    providers.into_iter().next()
+    let requested = provider_query(explicit_provider, explicit_model);
+    let matches = provider_filter(requested.as_deref(), None);
+    providers
+        .into_iter()
+        .find(|(provider, _)| matches(&provider.id, &provider.name))
 }
 
 fn missing_provider_message(
     explicit_provider: Option<&str>,
     explicit_model: Option<&str>,
 ) -> String {
-    match requested_provider(explicit_provider).or_else(|| {
-        explicit_model
-            .and_then(crate::provider_catalog::infer_from_model)
-            .map(|spec| spec.id.to_string())
-    }) {
+    match provider_query(explicit_provider, explicit_model) {
         Some(id) => format!(
             "provider {id} is not configured; set CLINE_API_KEY or run with a key OpenCode already stored"
         ),
@@ -495,6 +517,42 @@ fn missing_provider_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_filter_preserves_aliases_display_names_and_unpinned_fallback() {
+        let alias = provider_filter(Some("Cline-pass"), None);
+        assert!(alias("clinepass", "Cline"));
+        assert!(!alias("openai", "OpenAI"));
+        let display = provider_filter(Some("chatgpt CODEX"), None);
+        assert!(display("openai-codex", "ChatGPT Codex"));
+        assert!(!display("openai", "OpenAI"));
+        let fallback = provider_filter(None, None);
+        assert!(fallback("openai", "OpenAI"));
+        assert!(fallback("zai", "Z.AI Coding Plan"));
+    }
+
+    #[test]
+    fn provider_filter_keeps_all_roles_for_validation_despite_override() {
+        use crate::model_mode::{ModelMode, ModelTarget};
+        let role = |provider: &str| {
+            Some(ModelTarget {
+                provider: provider.into(),
+                model: "test".into(),
+            })
+        };
+        let mode = ModelMode {
+            enabled: true,
+            main: role("cline-pass"),
+            oracle: role("google"),
+            subagents: role("openai-codex"),
+        };
+        let include = provider_filter(Some("zai"), Some(&mode));
+        assert!(include("zai", "Z.AI Coding Plan"));
+        assert!(include("clinepass", "Cline"));
+        assert!(include("google", "Google Gemini"));
+        assert!(include("openai-codex", "ChatGPT Codex"));
+        assert!(!include("openai", "OpenAI"));
+    }
 
     #[test]
     fn session_tail_auth_and_http_status() {
