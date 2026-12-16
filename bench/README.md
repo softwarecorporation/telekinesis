@@ -1,10 +1,49 @@
 # TK benchmarks
 
-The [v0.6.28 release](https://github.com/softwarecorporation/telekinesis/releases/tag/v0.6.28) took 18.64 ms to start, read a file and exit with a scripted local provider. Live Python questions took seconds. These are different workloads: the local timing excludes remote inference and is not a prediction of response time.
+TK finished a scripted local reply fastest in this run. FX used less memory and printed its version fastest. The separate HumanEval run tests models directly, not the five agents' ability to solve repository tasks.
 
-Measured 2026-12-16 on an Apple M5 Pro, macOS 27.0 arm64, Python 3.14.6. The Mac was in normal use. Both tests used the public Apple Silicon binary, SHA-256 `fe0c55aa03d9dfd70a408b4281e79601ea0c1d88f371e85593f29395b735d09a`.
+## Five CLIs, one local reply
 
-## Local process cost
+Measured 2026-12-16 on an Apple M5 Pro, macOS 27.0 arm64, Python 3.14.6, Node 22.23.1. The Mac was in normal use. These are installed versions, not necessarily the newest. TK is the public Apple Silicon binary, SHA-256 `fe0c55aa03d9dfd70a408b4281e79601ea0c1d88f371e85593f29395b735d09a`.
+
+| CLI | `--version` ms | Reply ms (min–max) | Reply CPU ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| TK 0.6.28 | 7.25 | 9.53 (8.26–15.19) | 6.78 | 9.86 |
+| Vercel Labs FX 0.0.5 | 3.14 | 22.40 (20.39–26.64) | 8.42 | 6.41 |
+| Codex CLI 0.153.4 | 50.32 | 127.40 (111.79–208.43) | 148.74 | 75.31 |
+| Pi 0.73.1 | 498.81 | 519.80 (486.83–844.67) | 688.73 | 172.50 |
+| OpenCode 2.0.25 | 149.39 | 581.72 (503.23–1185.52) | 1066.51 | 346.17 |
+
+[Raw rounds](cli-macos-arm64.jsonl): exclude warmup round 0. Each vector contains elapsed ms, CPU ms and peak resident MiB from `wait4`. CPU can exceed elapsed time for parallel work. RSS is the OS counter, not the sum of process-tree memory. The [runner](compare.py) rotates order for 15 rounds. All 150 measured processes exited successfully. Each answer required exactly one request containing the prompt and exact output of a fresh random string. No AI ran. The mock speaks each client's protocol. OpenCode receives stdin and an explicit title. The runner disables discovery and session storage where supported. Every process has a fresh home and workspace, with warm OS caches. The launchers, runtimes, configuration and shutdown are included. These times do not predict interactive, warm-session or remote model latency.
+
+Reproduce on macOS with Python 3.11+, the other four commands on PATH and a trusted TK binary:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)(allow network* (local ip "localhost:*") (remote ip "localhost:*"))' python3 -B bench/compare.py /path/to/tk > rounds.jsonl
+```
+
+## HumanEval: one generation per problem
+
+| Model | Strict pass@1 | With indentation adjustment | Syntax failures before adjustment |
+| --- | ---: | ---: | ---: |
+| GLM-5.3 | 154/164 (93.9%) | 154/164 (93.9%) | 1 |
+| GLM-5.3 Flash | 115/164 (70.1%) | 150/164 (91.5%) | 39 |
+
+The strict gap depends heavily on formatting. For the second column of scores we rechecked syntax failures after removing four leading spaces from subsequent indented lines, keeping the first line intact. This post-hoc check used the same outputs without retries. It is not the primary score. [All outcomes](humaneval.jsonl) include the three token-limit stops. These public problems may appear in training data. The results measure short Python functions, not agent quality.
+
+We sent each [OpenAI HumanEval](https://github.com/openai/human-eval) prompt directly to Z.AI with identical instructions, temperature 0, thinking disabled and a 2,048-token output cap. [Generation](generate.py) strips an enclosing code fence and normalizes common indentation to four spaces. [Grading](grade.py) appends the body and runs the original tests in a fresh WebAssembly guest with read-only Python libraries, no network, 128 MiB memory, six billion fuel units and a five-second deadline. All 164 reference solutions passed. The guest isolates the host, but tests and candidate share an interpreter.
+
+Use a disposable Python environment with `wasmtime==51.0.0`. Set `PYTHON_WASI` to the unpacked [CPython WASI 3.15.2 distribution](https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.2/python-3.15.2-wasi_sdk-33.zip) (ZIP SHA-256 `b8a63559c56760bbdc310dedb74fd69d10bcbafae26b705bea0ad353ad256888`). Generation uses `ZAI_API_KEY` coding quota for 328 responses; reuse the output path only to resume the same run.
+
+```sh
+curl -fsSLo HumanEval.jsonl.gz https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz
+python3 bench/generate.py HumanEval.jsonl.gz completions.jsonl --live
+python3 bench/grade.py HumanEval.jsonl.gz completions.jsonl > scores.jsonl
+```
+
+## Earlier TK-only controls
+
+These measurements used a separate run and Python launch path with a working-directory change inside process creation. Do not compare them to the five-way run as a speedup.
 
 Run `python3 bench/cli.py /path/to/tk` on macOS or Linux with Python 3.9+. No credentials or external provider required.
 
@@ -18,7 +57,7 @@ Each cell shows the median (minimum–maximum) across 15 interleaved rounds afte
 
 The [local provider](cli.py) streams a fixed answer in one request or asks TK to read a random file and checks its contents in the second request. The benchmark verifies the final answer, exit status and request count. It pins the model and disables role discovery. It does not measure interactive routing, model speed or model accuracy.
 
-## Live Python tracing
+### Python tracing smoke test only
 
 With `ZAI_API_KEY` set, `python3 bench/accuracy.py --binary /path/to/tk --live` uses Z.AI coding-plan quota for 20 prompts. The [ten programs](accuracy.py) cover slicing, aliasing, closures, iterators, division, dictionary ordering, loop `else`, mutable defaults, recursion and bit operations.
 
