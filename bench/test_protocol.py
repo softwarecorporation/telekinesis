@@ -1,0 +1,242 @@
+"""Offline protocol controls: python3 -B -m unittest discover -s bench -p test_protocol.py."""
+
+import copy
+import json
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import cli
+import compare
+
+
+class ProtocolTests(unittest.TestCase):
+    def sample(self, client, case, mutate=lambda posts: None):
+        server = SimpleNamespace(server_port=1, case=case)
+        prompt = (
+            "Read evidence.txt and return its only line."
+            if case == "read"
+            else (
+                "Reply with an indented Python function body."
+                if client == "cli"
+                else compare.PROMPT
+            )
+        )
+        key = (
+            "prompt" if client == "fx" else "input" if client == "codex" else "messages"
+        )
+        path = (
+            "/v1/chat"
+            if client == "fx"
+            else "/v1/responses" if client == "codex" else "/v1/chat/completions"
+        )
+
+        def measure(*args, **kwargs):
+            content = prompt
+            if client in ("fx", "pi", "codex"):
+                content = [
+                    {
+                        "type": "input_text" if client == "codex" else "text",
+                        "text": prompt,
+                    }
+                ]
+            messages = [{"role": "user", "content": content}]
+            if client == "codex":
+                messages.insert(
+                    0,
+                    {
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": "environment"}],
+                    },
+                )
+            body = {key: messages, "stream": True, "model": cli.MODEL}
+            server.posts = [(path, body)]
+            if case == "read":
+                second = copy.deepcopy(body)
+                if client == "fx":
+                    second[key] += [
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool-call",
+                                    "toolCallId": "call_1",
+                                    "toolName": "read_file",
+                                    "input": {"path": "evidence.txt"},
+                                }
+                            ],
+                        },
+                        {
+                            "role": "tool",
+                            "content": [
+                                {
+                                    "type": "tool-result",
+                                    "toolCallId": "call_1",
+                                    "toolName": "read_file",
+                                    "output": {
+                                        "type": "text",
+                                        "value": "1\t" + server.answer,
+                                    },
+                                }
+                            ],
+                        },
+                    ]
+                else:
+                    second[key] += [
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "read",
+                                        "arguments": '{"path":"evidence.txt"}',
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": "call_1",
+                            "content": "1:" + server.answer,
+                        },
+                    ]
+                server.posts.append((path, second))
+            mutate(server.posts)
+            stdout = (
+                json.dumps(dict(ok=True, error=None, text=server.answer))
+                if client == "cli"
+                else server.answer
+            )
+            return stdout, (0, 0, 0)
+
+        module = cli if client == "cli" else compare
+        with patch.object(module, "measure", measure):
+            if client == "cli":
+                cli.sample("unused", server, case)
+            else:
+                compare.sample(client, "unused", server, False)
+
+    def test_positive_protocols(self):
+        for client in ("cli", "tk", "fx", "pi", "codex", "opencode"):
+            for case in (
+                ("answer", "read") if client in ("cli", "tk", "fx") else ("answer",)
+            ):
+                with self.subTest(client=client, case=case):
+                    self.sample(client, case)
+
+    def test_prompt_in_metadata_is_not_a_user_prompt(self):
+        for client in ("cli", "tk", "fx", "pi", "codex", "opencode"):
+            for case in (
+                ("answer", "read") if client in ("cli", "tk", "fx") else ("answer",)
+            ):
+                for location in ("metadata", "system", "nontext-part"):
+
+                    def mutate(posts):
+                        body = posts[0][1]
+                        key = (
+                            "prompt"
+                            if client == "fx"
+                            else "input" if client == "codex" else "messages"
+                        )
+                        user = body[key][-1]
+                        content = user["content"]
+                        user["content"] = "Wrong prompt"
+                        if location == "metadata":
+                            body["metadata"] = content
+                        elif location == "system":
+                            body[key].insert(0, {"role": "system", "content": content})
+                        else:
+                            user["content"] = [
+                                {
+                                    "type": "image_url",
+                                    "text": (
+                                        content
+                                        if isinstance(content, str)
+                                        else content[0]["text"]
+                                    ),
+                                }
+                            ]
+
+                    with self.subTest(client=client, case=case, location=location):
+                        with self.assertRaises(RuntimeError):
+                            self.sample(client, case, mutate)
+
+    def test_read_requires_prompt_call_and_result_in_order(self):
+        for client in ("cli", "tk", "fx"):
+            for defect in (
+                "tool-only",
+                "no-user",
+                "wrong-user",
+                "user-after-call",
+                "no-call",
+                "no-result",
+                "wrong-id",
+                "wrong-name",
+                "wrong-args",
+                "invalid-args",
+                "duplicate-call",
+                "duplicate-result",
+                "reordered",
+                "metadata-result",
+            ):
+
+                def mutate(posts):
+                    key = "prompt" if client == "fx" else "messages"
+                    messages = posts[1][1][key]
+                    user, assistant, tool = messages
+                    if defect == "tool-only":
+                        messages[:] = [tool]
+                    elif defect == "no-user":
+                        messages.remove(user)
+                    elif defect == "wrong-user":
+                        posts[1][1]["metadata"] = user["content"]
+                        user["content"] = "Wrong prompt"
+                    elif defect == "user-after-call":
+                        messages[:] = [assistant, user, tool]
+                    elif defect == "no-call":
+                        messages.remove(assistant)
+                    elif defect == "no-result":
+                        messages.remove(tool)
+                    elif defect == "duplicate-call":
+                        messages.insert(2, copy.deepcopy(assistant))
+                    elif defect == "duplicate-result":
+                        messages.append(copy.deepcopy(tool))
+                    elif defect == "reordered":
+                        messages[:] = [user, tool, assistant]
+                    elif client == "fx":
+                        call, result = assistant["content"][0], tool["content"][0]
+                        if defect == "wrong-id":
+                            result["toolCallId"] = "other"
+                        elif defect == "wrong-name":
+                            call["toolName"] = "write_file"
+                        elif defect == "wrong-args":
+                            call["input"] = {"path": "other.txt"}
+                        elif defect == "invalid-args":
+                            call["input"] = '{"path":"evidence.txt"}'
+                        else:
+                            tool["metadata"] = result["output"]
+                            result["output"] = {"type": "text", "value": "wrong"}
+                    else:
+                        call = assistant["tool_calls"][0]
+                        if defect == "wrong-id":
+                            tool["tool_call_id"] = "other"
+                        elif defect == "wrong-name":
+                            call["function"]["name"] = "write"
+                        elif defect == "wrong-args":
+                            call["function"]["arguments"] = '{"path":"other.txt"}'
+                        elif defect == "invalid-args":
+                            call["function"]["arguments"] = '{"path":'
+                        else:
+                            tool["metadata"] = tool["content"]
+                            tool["content"] = "wrong"
+
+                with self.subTest(client=client, defect=defect):
+                    with self.assertRaises(RuntimeError):
+                        self.sample(client, "read", mutate)
+
+
+if __name__ == "__main__":
+    unittest.main()
