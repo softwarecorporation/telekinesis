@@ -67,6 +67,19 @@ fn json_usage_errors_replace_help_but_keep_exit_code() {
 }
 
 #[test]
+fn version_flags_after_separator_are_literal_prompt_words() {
+    for flag in ["--version", "-v"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .args(["--json", "-", "--", flag])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(error["error"].as_str().unwrap().contains("Use - alone"));
+    }
+}
+
+#[test]
 fn literal_json_keeps_plain_usage_error() {
     for args in [
         ["exec", "-", "--", "--json"],

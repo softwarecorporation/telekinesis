@@ -45,6 +45,14 @@ pub fn bypass_requested(value: Option<&str>) -> bool {
     )
 }
 
+pub(crate) fn bypass_from_env(value: Result<String, std::env::VarError>) -> bool {
+    match value {
+        Ok(value) => bypass_requested(Some(&value)),
+        Err(std::env::VarError::NotPresent) => bypass_requested(None),
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    }
+}
+
 /// Policy gate that makes ask mode cover every tool call that can change
 /// something. rx4's workspace-write policy auto-allows workspace writes and
 /// allowlisted shell commands without consulting the approver; in ask mode
@@ -368,6 +376,16 @@ mod tests {
         approver.mode().set_bypass(true);
         gated.execute("write", &ctx, "{}").await.unwrap();
         assert_eq!(RUNS.load(Ordering::SeqCst), 2, "bypass runs without asking");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_distinguishes_absent_and_non_unicode_approval() {
+        use std::env::VarError;
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = std::ffi::OsString::from_vec(vec![0xff]);
+        assert!(bypass_from_env(Err(VarError::NotPresent)));
+        assert!(!bypass_from_env(Err(VarError::NotUnicode(invalid))));
     }
 
     #[test]

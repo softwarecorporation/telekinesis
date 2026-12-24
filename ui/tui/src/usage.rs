@@ -156,30 +156,29 @@ impl Provider for MeteredProvider {
         } else {
             system
         };
-        match self
+        // Arm the drop guard before setup: cancellation can happen at the await.
+        let request = RequestUsage {
+            ledger: self.ledger.clone(),
+            role: self.role,
+            provider: self.id().into(),
+            model: model.into(),
+            usage: None,
+            recorded: false,
+        };
+        let stream = self
             .inner
             .stream(messages, system, model, tools, effort)
-            .await
-        {
-            Ok(stream) => Ok(Box::new(MeteredStream {
-                stream,
-                ledger: self.ledger.clone(),
-                role: self.role,
-                provider: self.id().into(),
-                model: model.into(),
-                usage: None,
-                recorded: false,
-            })),
-            Err(error) => {
-                self.ledger.record(self.role, self.id(), model, None, false);
-                Err(error)
-            }
-        }
+            .await?;
+        Ok(Box::new(MeteredStream { stream, request }))
     }
 }
 
 struct MeteredStream {
     stream: StreamResult,
+    request: RequestUsage,
+}
+
+struct RequestUsage {
     ledger: UsageLedger,
     role: &'static str,
     provider: String,
@@ -188,7 +187,7 @@ struct MeteredStream {
     recorded: bool,
 }
 
-impl MeteredStream {
+impl RequestUsage {
     fn record(&mut self, completed: bool) {
         if !self.recorded {
             self.ledger.record(
@@ -208,16 +207,16 @@ impl Stream for MeteredStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let event = self.stream.poll_next_unpin(cx);
         match &event {
-            Poll::Ready(Some(Ok(StreamEvent::Usage(usage)))) => self.usage = Some(*usage),
-            Poll::Ready(Some(Ok(StreamEvent::Done))) => self.record(true),
-            Poll::Ready(None) | Poll::Ready(Some(Err(_))) => self.record(false),
+            Poll::Ready(Some(Ok(StreamEvent::Usage(usage)))) => self.request.usage = Some(*usage),
+            Poll::Ready(Some(Ok(StreamEvent::Done))) => self.request.record(true),
+            Poll::Ready(None) | Poll::Ready(Some(Err(_))) => self.request.record(false),
             _ => {}
         }
         event
     }
 }
 
-impl Drop for MeteredStream {
+impl Drop for RequestUsage {
     fn drop(&mut self) {
         self.record(false);
     }
@@ -244,6 +243,9 @@ mod tests {
             _: &[serde_json::Value],
             _: Option<&str>,
         ) -> Result<StreamResult, ProviderError> {
+            if model == "pending" {
+                return std::future::pending().await;
+            }
             let usage = |output| {
                 StreamEvent::Usage(TokenUsage {
                     input_tokens: 17,
@@ -259,6 +261,22 @@ mod tests {
             };
             Ok(Box::new(futures::stream::iter(events.into_iter().map(Ok))))
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_setup_records_one_incomplete_request() {
+        let ledger = UsageLedger {
+            persist: false,
+            ..Default::default()
+        };
+        let provider = ledger.provider(Arc::new(Fixture), "main");
+        let mut setup = provider.stream(&[], &None, "pending", &[], None);
+        assert!(futures::poll!(&mut setup).is_pending());
+        drop(setup);
+        let row = &ledger.snapshot()["roles"][0];
+        assert_eq!(row["requests"], 1);
+        assert_eq!(row["completed"], 0);
+        assert_eq!(row["reported_usage"], 0);
     }
 
     #[tokio::test]
