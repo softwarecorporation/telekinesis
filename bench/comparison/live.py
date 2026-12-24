@@ -172,6 +172,11 @@ def sample(name, binary, task, template, live):
             (deny file-read-data (subpath "/Users"))
             (allow file-read-data (literal "{binary.resolve()}") (literal "{node.resolve()}")
                 (subpath "{node.parent.parent}/lib/node_modules"))"""
+        # The npm launcher uses /usr/bin/env bun; standalone OMP does not.
+        if name == "omp" and (bun := shutil.which("bun")):
+            env["PATH"] = f"{Path(bun).absolute().parent}:{env['PATH']}"
+            runtime = json.dumps(str(Path(bun).resolve()), ensure_ascii=False)
+            profile += f"(allow file-read-data (literal {runtime}))"
         server.posts = []
         server.root, server.row = root, row
         # OMP prefixes the user text with a reminder containing the /var alias.
@@ -207,7 +212,8 @@ def score(grader, task, row):
     # its mandatory turn_summary line (the local fixture sends no usage).
     if row["cli"] == "pikachu" and "completion" in row:
         footer = (
-            r"\n  \d+\.\ds · 1 request · in 0 \(cache read 0, write 0\) · out 0\n\Z"
+            r"\n  (?:\d+\.\d|[1-9]\d*m [0-5]\d)s · 1 request · "
+            r"in 0 \(cache read 0, write 0\) · out 0\n\Z"
         )
         match = re.search(footer, row["stdout"])
         if match:

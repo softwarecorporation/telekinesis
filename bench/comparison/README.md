@@ -76,11 +76,18 @@ The [summary command](summary.py) includes `tk-after.jsonl` in the same
 directory when present. It rejects missing or duplicate tasks. Failed
 requests count against accuracy but don't enter timing or memory statistics.
 Completed answers that fail the tests still count in those statistics.
+If a completed Pikachu reply lacks a footer check, **No footer** shows
+`incomplete` and the missing count instead of treating it as a failed test.
+With `wasmtime` installed as below, run the offline regression tests with
+`PYTHONPATH=bench python3 -B -m unittest discover -s bench/comparison`.
 
 ## Reproduce the live runs
 
 Use macOS on Apple silicon with Python 3.14, `sandbox-exec`, Rust, CMake,
-and Node 22.23.1. Put the clients on `PATH`. The commands below fetch Crush
+and Node 22.23.1. Put the clients on `PATH`. The npm distribution of Oh My
+Pi 18.0.0 also needs Bun ≥1.3.14 on `PATH` for its `#!/usr/bin/env bun`
+launcher. Bun can be installed separately from Node. The standalone binary
+doesn't require a separate Bun installation. The commands below fetch Crush
 and build Pikachu and the TK baseline in a private scratch directory.
 
 ```sh
@@ -151,7 +158,8 @@ offline timeout before the first request in this empty sandbox.
 normalization. `adjusted_passed` separately allows a first-line indentation
 repair after a syntax error. Pikachu appends a usage line even on a pipe.
 `no_footer_passed` grades its answer after removing only that final line,
-without the indentation repair. The offline canonical answer must pass at
+without the indentation repair. The runner recognizes both `59.9s` and
+`1m 00s` duration formats. The offline canonical answer must pass at
 least one check. The grader runs completions only in a fresh WASI guest.
 The tests share the guest interpreter with the completion.
 

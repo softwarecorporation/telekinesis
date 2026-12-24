@@ -33,7 +33,10 @@ def summary(label, rows):
         return result
 
     def score(key):
-        return f"{sum(r.get(key, False) for r in replies)}/{len(rows)}"
+        missing = sum(not isinstance(r.get(key), bool) for r in replies)
+        if missing:
+            return f"incomplete ({missing} missing)"
+        return f"{sum(r[key] for r in replies)}/{len(rows)}"
 
     return [
         label,
@@ -44,11 +47,7 @@ def summary(label, rows):
         metric("rss_mib", True),
         score("passed"),
         score("adjusted_passed"),
-        (
-            score("no_footer_passed")
-            if any("no_footer_passed" in r for r in rows)
-            else "—"
-        ),
+        score("no_footer_passed") if label == "pikachu" else "—",
     ]
 
 
