@@ -229,10 +229,11 @@ There is no direct tool executor or `pi.exec` convenience API.
 Commands do not run while the host is busy or connecting providers. `/steer`
 and `/followup` therefore support upstream's idle branch, not mid-turn delivery.
 The `deliverAs` options `steer` and `followUp` are accepted only in this idle
-context. Multiple messages, images, command argument completion, interactive
-dialogs, session navigation, and other command-context methods fail explicitly.
-`pi.getSessionName`, `pi.setSessionName`, `pi.sendUserMessage`, and `ui.notify`
-are unavailable outside command requests. A failed command does not commit its
+context. Multiple messages, images, command argument completion, session
+navigation, and other unsupported command-context methods fail explicitly.
+`pi.getSessionName`, `pi.setSessionName`, and `pi.sendUserMessage` require a
+command request. Outside commands, `ui.notify` requires an attached interactive
+host. A failed command does not commit its
 queued notifications, session name, or prompt. Arbitrary JavaScript side effects
 remain outside this guarantee. Command failures stop the runtime like tool errors.
 
