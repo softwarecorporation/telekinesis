@@ -1,5 +1,6 @@
 """Export only measured aggregates, never CLI output or provider transcripts."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -10,6 +11,11 @@ from run import DEEP, HERE, LOCAL, MODEL, ROOT, TERMINAL
 CORE = ['tk', 'candidate', 'pikachu', 'crush']
 ALL = CORE + ['codex', 'fx', 'omp', 'opencode', 'pi']
 SUITE = LOCAL + TERMINAL + DEEP
+EXTRA = '''mobly-grouped-test-barriers adaptix-name-mapping-aliases
+returns-validated-error-accumulation httpx-multipart-response-parsing
+textual-richlog-follow-state sqlite-utils-safe-import-checkpoints
+httpx-streaming-json-iteration python-statemachine-state-data-scoping
+kombu-single-active-consumer-priority sqlfmt-create-table-ddl-formatting'''.split()
 FIELDS = 'task client repeat passed model exit wall_s peak_bytes calls input output cached'.split()
 
 
@@ -26,6 +32,13 @@ def export(batches, legacy=()):
                 if totals != (row['calls'], row['input'], row['output'], row['cached'], 0):
                     raise ValueError(f'provider mismatch: {trial}')
                 record = {k: row[k] for k in FIELDS + ['attempted', 'timeout_s'] if k in row}
+                if row['task'] in DEEP + EXTRA:
+                    last = file.with_name('grade.log').read_text().strip().splitlines()[-1]
+                    grade = json.loads(last.removeprefix('[verifier] reward.json='))
+                    if bool(grade['reward']) != row['passed']:
+                        raise ValueError(f'grade mismatch: {trial}')
+                    if 'patch_sha256' in grade:
+                        record['empty_patch'] = grade['patch_sha256'] == hashlib.sha256(b'').hexdigest()
                 manifest = file.with_name('manifest.json')
                 if manifest.exists():
                     identity = json.loads(manifest.read_text())
@@ -41,6 +54,8 @@ def index(rows):
     binaries, fixtures = {}, {}
     for row in rows:
         key = row['client'], row['task'], row['repeat']
+        if key[1] not in SUITE and not (key[1] in EXTRA and key[0] in CORE[:2] and key[2] == 1):
+            raise ValueError(f'unplanned extra observation: {key}')
         if 'binary' in row:
             fixture = row['prompt'], row['image']
             if (binaries.setdefault(key[0], row['binary']) != row['binary']
@@ -86,12 +101,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     trials = index(export(args.batches, args.legacy) if args.batches else
                    map(json.loads, (HERE / 'results.jsonl').read_text().splitlines()))
-    extra = sorted({t for _, t, _ in trials} - set(SUITE))
     if args.write:
         with args.write.open('x') as out:
             for key in sorted(trials):
                 print(json.dumps(trials[key], separators=(',', ':')), file=out)
     table(trials, CORE, SUITE)
     table(trials, ALL, LOCAL)
-    if extra:
-        table(trials, CORE[:2], extra, max(i for _, t, i in trials if t in extra))
+    table(trials, CORE[:2], EXTRA, 1)

@@ -2,6 +2,7 @@
 """Offline Docker adapter for the 16 pinned Pikachu local tasks (stdlib only)."""
 
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -70,16 +71,18 @@ def ensure_cache():
 
 def source_files(task):
     """Read trusted commit objects, never editable source working-tree files."""
-    if not (SOURCE / ".git").exists():
-        run(["git", "clone", "--depth", "1", "--filter=blob:none", "--no-tags",
-             "--sparse", URL, SOURCE], timeout=300)
-        run(["git", "-C", SOURCE, "sparse-checkout", "set", SUITE], timeout=300)
-    if run(["git", "-C", SOURCE, "cat-file", "-e", f"{REVISION}^{{commit}}"],
-           check=False).returncode:
-        run(["git", "-C", SOURCE, "fetch", "--depth", "1", "origin", REVISION],
-            timeout=300)
-    prefix = f"{SUITE}/{TASKS[task]}/{task}/"
-    archive = run(["git", "-C", SOURCE, "archive", REVISION, prefix], timeout=300)
+    with (CACHE / "source.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (SOURCE / ".git").exists():
+            run(["git", "clone", "--depth", "1", "--filter=blob:none", "--no-tags",
+                 "--sparse", URL, SOURCE], timeout=300)
+            run(["git", "-C", SOURCE, "sparse-checkout", "set", SUITE], timeout=300)
+        if run(["git", "-C", SOURCE, "cat-file", "-e", f"{REVISION}^{{commit}}"],
+               check=False).returncode:
+            run(["git", "-C", SOURCE, "fetch", "--depth", "1", "origin", REVISION],
+                timeout=300)
+        prefix = f"{SUITE}/{TASKS[task]}/{task}/"
+        archive = run(["git", "-C", SOURCE, "archive", REVISION, prefix], timeout=300)
     files = {}
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
         for member in tar:
