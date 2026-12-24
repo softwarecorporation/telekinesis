@@ -114,10 +114,7 @@ impl Provider for ClaudeOAuthProvider {
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            return Err(ProviderError::Api(format!(
-                "Claude request failed (HTTP {status}): {}",
-                text.chars().take(300).collect::<String>()
-            )));
+            return Err(crate::providers::http_status_error("Claude", status, &text));
         }
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -212,6 +209,7 @@ fn messages_body(
         .is_some_and(|m| cached(m).is_some());
     if let Some(effort) = reasoning_effort.filter(|_| !mid_tool_loop || replayable) {
         let budget = match effort {
+            "none" => return body,
             "medium" => 4_096,
             "high" => 8_192,
             "xhigh" => 16_384,
@@ -596,6 +594,20 @@ mod tests {
             String::from_utf8_lossy(&request).into_owned()
         });
         (url, handle)
+    }
+
+    #[test]
+    fn none_effort_omits_thinking_and_keeps_default_token_limit() {
+        let body = messages_body(
+            &[Message::user("hello")],
+            &None,
+            "claude-sonnet-4-5",
+            &[],
+            Some("none"),
+            &HashMap::new(),
+        );
+        assert!(body.get("thinking").is_none());
+        assert_eq!(body["max_tokens"], 8192);
     }
 
     #[tokio::test]

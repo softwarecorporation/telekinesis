@@ -214,7 +214,7 @@ pub fn print_help() {
     println!("  tk exec \"<prompt>\"   Run one turn headlessly, final text on stdout");
     println!("                       (prompt from stdin with `-`; --json, --cwd <dir>, --provider <id>, --model <name>,");
     println!(
-        "                       --effort|--thinking <low|medium|high|xhigh>, --mcp, --no-yolo,"
+        "                       --effort|--thinking <none|low|medium|high|xhigh>, --mcp, --no-yolo,"
     );
     println!("                       --prewalk, --smol-model <name>, --investigate-model <name>)");
     println!("  tk acp           Agent Client Protocol JSON-RPC server on stdin/stdout");

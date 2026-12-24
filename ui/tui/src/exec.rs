@@ -32,9 +32,9 @@ pub struct ExecArgs {
 
 pub fn parse_effort_level(value: &str) -> Result<String, String> {
     match value {
-        "low" | "medium" | "high" | "xhigh" => Ok(value.to_string()),
+        "none" | "low" | "medium" | "high" | "xhigh" => Ok(value.to_string()),
         _ => Err(format!(
-            "effort must be low, medium, high, or xhigh (got {value})"
+            "effort must be none, low, medium, high, or xhigh (got {value})"
         )),
     }
 }
@@ -64,7 +64,7 @@ fn exec_help() {
     eprintln!("  --cwd <dir>     Workspace to run against (default: current directory)");
     eprintln!("  --provider <id> Use a configured provider (or TK_PROVIDER / model prefix)");
     eprintln!("  --model <name>  Override that provider's default model");
-    eprintln!("  --effort <lvl>  Reasoning effort: low (default), medium, high, xhigh");
+    eprintln!("  --effort <lvl>  Reasoning effort: none, low (default), medium, high, xhigh");
     eprintln!("  --thinking <lvl>  Alias for --effort (matches Codex/Pi flag names)");
     eprintln!("  --mcp           Discover and register MCP tools (skipped by default)");
     eprintln!("  --no-yolo       Deny Ask-class tools (default non-TTY/exec is AlwaysAllow)");
@@ -77,17 +77,6 @@ fn exec_help() {
     eprintln!("TK_CLOUD_API_KEY for x-api-key authentication (HTTPS, or loopback HTTP).");
     eprintln!();
     eprintln!("Only the final text goes to stdout; status and errors go to stderr.");
-}
-
-/// Codex SSE/body decode and similar transport failures that are worth one retry.
-pub fn is_transient_provider_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    (lower.contains("stream") && (lower.contains("decod") || lower.contains("read failed")))
-        || lower.contains("error decoding response body")
-        || lower.contains("connection reset")
-        || lower.contains("unexpected eof")
-        || lower.contains("too many requests")
-        || lower.contains("http 429")
 }
 
 pub(crate) fn print_json_failure(message: &str, usage: Option<serde_json::Value>) {
@@ -344,20 +333,12 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     }
 
     sync_prewalk_model(&mut agent);
-    let mut submit = || {
-        let work = agent.prompt(&prompt);
-        match &progress {
-            Some(status) => rt.block_on(status.during("Thinking", work)),
-            None => rt.block_on(work),
-        }
+    // rx4 retries individual requests. Replaying the prompt can repeat completed tools.
+    let work = agent.prompt(&prompt);
+    let result = match &progress {
+        Some(status) => rt.block_on(status.during("Thinking", work)),
+        None => rt.block_on(work),
     };
-    let mut result = submit();
-    if let Err(error) = &result {
-        if is_transient_provider_error(&error.to_string()) {
-            eprintln!("· retrying once after transient provider error: {error}");
-            result = submit();
-        }
-    }
     #[cfg(feature = "pi-compat")]
     if let Some(runtime) = pi_extensions {
         runtime.shutdown()?;
@@ -373,16 +354,26 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         exec_failure(json, &error.to_string(), Some(usage()));
     }
 
+    // rx4 can return Ok after the last allowed tool round. Only the transcript
+    // tail can be the answer; turn_complete also guesses from punctuation.
     let text = agent
         .messages
         .read()
-        .iter()
-        .rev()
-        .find(|message| {
-            matches!(message.role, Role::Assistant) && !message.content.trim().is_empty()
-        })
-        .map(|message| message.content.trim_end().to_string())
-        .unwrap_or_default();
+        .last()
+        .filter(|message| matches!(message.role, Role::Assistant) && message.tool_calls.is_empty())
+        .map(|message| message.content.trim_end())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            exec_failure(
+                json,
+                &format!(
+                    "incomplete turn: no final response (max_tool_iterations={})",
+                    agent.max_tool_iterations
+                ),
+                Some(usage()),
+            )
+        });
 
     if json {
         println!(
@@ -726,20 +717,8 @@ mod tests {
     }
 
     #[test]
-    fn transient_provider_error_matches_codex_stream_decode() {
-        assert!(is_transient_provider_error(
-            "provider error: api error: codex stream read failed: error decoding response body"
-        ));
-        assert!(is_transient_provider_error("error decoding response body"));
-        assert!(!is_transient_provider_error(
-            "no provider credentials; run `tk login`"
-        ));
-        assert!(!is_transient_provider_error("empty prompt"));
-    }
-
-    #[test]
     fn exec_effort_defaults_to_low_and_accepts_known_levels() {
-        for level in ["low", "medium", "high", "xhigh"] {
+        for level in ["none", "low", "medium", "high", "xhigh"] {
             assert_eq!(parse_effort_level(level).unwrap(), level);
         }
         assert!(parse_effort_level("turbo").is_err());

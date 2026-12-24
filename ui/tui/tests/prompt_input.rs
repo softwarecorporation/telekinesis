@@ -37,6 +37,162 @@ fn idle_stdin_does_not_block_argv_validation() {
     }
 }
 
+fn fake_exec(
+    home: &std::path::Path,
+    turns: usize,
+    replies: Vec<Option<serde_json::Value>>,
+) -> (std::process::Output, usize) {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/v1");
+    let server = std::thread::spawn(move || {
+        let mut requests = 0;
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut request).unwrap() == 0 {
+                    return requests;
+                }
+            }
+            if request.starts_with("GET ") {
+                write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                continue;
+            }
+            let size = request
+                .to_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            reader.read_exact(&mut vec![0; size]).unwrap();
+            let delta = &replies[requests];
+            requests += 1;
+            let reason = match delta {
+                Some(d) if d["tool_calls"].is_array() => Some("tool_calls"),
+                Some(_) => Some("stop"),
+                None => None,
+            };
+            let delta = delta
+                .clone()
+                .unwrap_or_else(|| json!({"content":"partial"}));
+            let chunk = json!({
+                "choices":[{"index":0,"delta":delta,"finish_reason":reason}],
+                "usage":{"prompt_tokens":10,"completion_tokens":2}
+            });
+            let mut body = format!("data: {chunk}\n\n");
+            if reason.is_some() {
+                body.push_str("data: [DONE]\n\n");
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+        .env_clear()
+        .env("HOME", home)
+        .current_dir(home)
+        .env("OPENAI_BASE_URL", url)
+        .env("OPENAI_API_KEY", "local-test")
+        .env("TK_EXEC_METRICS", "1")
+        .env("TK_MAX_TURNS", turns.to_string())
+        .args(["exec", "--json", "--provider", "openai", "--model", "gpt-5"])
+        .args(["--effort", "none", "test"])
+        .output()
+        .unwrap();
+    // Wake accept even when the client correctly skips the replay replies.
+    drop(TcpStream::connect(addr).unwrap());
+    (output, server.join().unwrap())
+}
+
+#[test]
+fn exec_does_not_replay_tools_after_unexpected_eof() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let append = |id: &str| {
+        Some(json!({"tool_calls":[{
+            "index":0, "id":id, "type":"function",
+            "function":{"name":"bash", "arguments":json!({"command":"printf x >> actions"}).to_string()}
+        }]}))
+    };
+    let (output, requests) = fake_exec(
+        home.path(),
+        2,
+        vec![
+            append("call_1"),
+            None,
+            None,
+            None,
+            append("call_2"),
+            Some(json!({"content":"replayed"})),
+        ],
+    );
+    assert_eq!(
+        std::fs::read(home.path().join("actions")).unwrap(),
+        b"x",
+        "{output:?}"
+    );
+    assert_eq!(requests, 4, "{output:?}");
+    assert_eq!(output.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["text"], "");
+    assert_eq!(result["usage"]["tool_calls"], 1);
+    assert!(result["error"].as_str().unwrap().contains("unexpected EOF"));
+}
+
+#[test]
+fn exec_requires_a_final_answer_after_tools() {
+    use serde_json::json;
+    let tool = |text: &str| {
+        json!({"content":text, "tool_calls":[{
+            "index":0, "id":"call_1", "type":"function",
+            "function":{"name":"ls", "arguments":"{}"}
+        }]})
+    };
+    for (first, last, expected) in [
+        (tool(""), None, ""),
+        (tool("Checking."), None, ""),
+        (tool("Checking."), Some("  "), ""),
+        (tool("Checking."), Some("42\n"), "42"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let replies = std::iter::once(first)
+            .chain(last.map(|text| json!({"content":text})))
+            .map(Some)
+            .collect::<Vec<_>>();
+        let turns = replies.len();
+        let (output, requests) = fake_exec(home.path(), turns, replies);
+        assert_eq!(requests, turns);
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let success = !expected.is_empty();
+        assert_eq!(
+            output.status.code(),
+            Some(if success { 0 } else { 1 }),
+            "{output:?}"
+        );
+        assert_eq!(result["ok"], success, "{output:?}");
+        assert_eq!(result["text"], expected);
+        assert_eq!(result["usage"]["roles"][0]["requests"], turns, "{output:?}");
+        assert_eq!(result["usage"]["roles"][0]["input_tokens"], turns * 10);
+        assert_eq!(result["usage"]["tool_calls"], 1);
+        if success {
+            assert!(result["error"].is_null());
+        } else {
+            assert!(result["error"].as_str().unwrap().contains("final response"));
+        }
+    }
+}
+
 #[test]
 fn mixed_prompts_report_json_failure() {
     for args in [&["--json", "hello"][..], &["exec", "--json", "hello"]] {
