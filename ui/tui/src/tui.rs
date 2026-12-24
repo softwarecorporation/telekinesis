@@ -1590,16 +1590,18 @@ mod tests {
             }
             app.input = "steer password=fixture-value".into();
             busy_enter(&mut app, KeyModifiers::ALT, &agent, &tx);
+            app.input = "another steer".into();
+            busy_enter(&mut app, KeyModifiers::ALT, &agent, &tx);
             assert_eq!(live.read().last().unwrap().role, Role::Assistant);
             assert_eq!(app.input_history, ["first"]);
             finish.send(()).unwrap();
             let safe = "steer [REDACTED:connection-string]";
-            for expected in [safe, "fallback one", "fallback two", "second"] {
+            for expected in ["another steer", "fallback one", "fallback two", "second"] {
                 let (users, reply) = calls.recv().await.unwrap();
                 assert_eq!(users.last().unwrap(), expected);
-                if expected == safe {
+                if expected == "another steer" {
                     let messages = live.read();
-                    assert_eq!(messages[messages.len() - 2].role, Role::Tool);
+                    assert_eq!(messages[messages.len() - 3].role, Role::Tool);
                     drop(messages);
                     // The next reply is final: neither steer can be consumed this turn.
                     for text in ["fallback one", "fallback two"] {
@@ -1608,9 +1610,36 @@ mod tests {
                     }
                     app.input = "unsubmitted".into();
                 }
-                reply.send(StreamEvent::Delta("ok".into())).unwrap();
+                reply.send(StreamEvent::Delta("answer".into())).unwrap();
                 while app.busy {
                     app.handle_event(rx.recv().await.unwrap());
+                }
+                if expected == "another steer" {
+                    let rows = app
+                        .messages
+                        .iter()
+                        .skip_while(|m| !m.is_tool)
+                        .filter(|m| m.is_tool || m.role == "user" || m.role == "assistant")
+                        .map(|m| {
+                            if m.is_tool {
+                                m.tool_name.as_str()
+                            } else {
+                                m.content.as_str()
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let order = ["noop", safe, "another steer", "answer"];
+                    assert_eq!(rows, order);
+                    let mut lines = app
+                        .take_scrollback(80)
+                        .into_iter()
+                        .map(|line| line.to_string());
+                    for text in order {
+                        assert!(
+                            lines.any(|line| line.contains(text)),
+                            "missing or misplaced: {text}"
+                        );
+                    }
                 }
                 app.dispatch_next(&agent, &tx);
             }
@@ -1620,6 +1649,7 @@ mod tests {
                 [
                     "first",
                     safe,
+                    "another steer",
                     "fallback one",
                     "fallback two",
                     "second",
