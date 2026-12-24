@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,15 @@ class Trial(pilot.Pilot):
                 self.row["local_titles"] = self.row.get("local_titles", 0) + 1
                 return "Benchmark"
             messages[-1]["content"] = messages[-1]["content"].lstrip("\n")
+        elif self.row["cli"] == "pikachu":
+            # The system prompt assigns a fresh delimiter to each session.
+            system = self.posts[-1][1]["messages"][0]
+            if system["role"] == "system":
+                system["content"] = re.sub(
+                    r"(</?pikachu-(?:note|instructions|tools) )[0-9a-f]{32}>",
+                    r"\1pilot>",
+                    system["content"],
+                )
         start = time.perf_counter()
         result = super().answer
         self.row["adapter_ms"] = round((time.perf_counter() - start) * 1000, 2)
@@ -124,7 +134,34 @@ def sample(name, binary, task, template, live):
             env[f"XDG_{part}_HOME"] = str(home / part)
         port = server.server_port
         base = f"http://127.0.0.1:{port}"
-        args = crush(home, base) if name == "crush" else setup(name, home, base, env)
+        if name == "crush":
+            args = crush(home, base)
+        elif name in ("pikachu", "omp"):
+            provider = dict(
+                api="openai-completions",
+                baseUrl=base + "/v1",
+                models=[dict(id="gpt-5", contextWindow=64000, maxTokens=2048)],
+            )
+            if name == "pikachu":
+                env["PIKACHU_UPDATE_CHECK"] = "off"
+                provider["requiresKey"] = False
+                config = home / ".pikachu/models.json"
+                args = ["--no-save", "--no-undo", "-p", "mock", "-m", "gpt-5", PROMPT]
+            else:
+                provider["apiKey"] = "fixture"
+                config = home / ".omp/agent/models.yml"
+                args = [
+                    "-p",
+                    "--no-session",
+                    "--no-title",
+                    "--model",
+                    "mock/gpt-5",
+                    PROMPT,
+                ]
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps(dict(providers=dict(mock=provider))))
+        else:
+            args = setup(name, home, base, env)
         if name != "opencode":
             args[args.index(PROMPT)] = prompt
         remote = "*" if name == "opencode" else port
@@ -137,8 +174,11 @@ def sample(name, binary, task, template, live):
                 (subpath "{node.parent.parent}/lib/node_modules"))"""
         server.posts = []
         server.root, server.row = root, row
+        # OMP prefixes the user text with a reminder containing the /var alias.
+        if name == "omp":
+            server.root = str(root).removeprefix("/private")
         server.expected = template and [
-            dict(m, content=prompt) if m["content"] == PROMPT else m for m in template
+            dict(m, content=m["content"].replace(PROMPT, prompt)) for m in template
         ]
         server.live, server.control = live, task["canonical_solution"]
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
@@ -161,10 +201,29 @@ def sample(name, binary, task, template, live):
     return row
 
 
+def score(grader, task, row):
+    pilot.score(grader, task, row)
+    # Keep the pilot's stdout grade. Separately test Pikachu's answer without
+    # its mandatory turn_summary line (the local fixture sends no usage).
+    if row["cli"] == "pikachu" and "completion" in row:
+        footer = (
+            r"\n  \d+\.\ds · 1 request · in 0 \(cache read 0, write 0\) · out 0\n\Z"
+        )
+        match = re.search(footer, row["stdout"])
+        if match:
+            answer = dict(stdout=row["stdout"][: match.start()])
+            pilot.score(grader, task, answer)
+            row.update(
+                no_footer_passed=answer["passed"], no_footer_error=answer["error"]
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
-    parser.add_argument("clients", nargs="+", choices=(*pilot.CLIENTS, "crush"))
+    parser.add_argument(
+        "clients", nargs="+", choices=(*pilot.CLIENTS, "crush", "pikachu", "omp")
+    )
     parser.add_argument("--tk", type=Path)
     parser.add_argument("--live", type=Path, metavar="OUTPUT")
     args = parser.parse_args()
@@ -192,11 +251,17 @@ def main():
         path = args.scratch / f"{name}.json"
         template = json.loads(path.read_text()) if args.live else None
         row = sample(name, binary, tasks[0], template, False)
-        pilot.score(grader, tasks[0], row)
+        score(grader, tasks[0], row)
         print(name, "control", row.get("error"), row["posts"], flush=True)
-        check(row.get("adjusted_passed"), "control failed")
         check(
-            sum(m["content"] == PROMPT for m in (template or row["messages"])) == 1,
+            row.get("adjusted_passed") or row.get("no_footer_passed"), "control failed"
+        )
+        messages = template or row["messages"]
+        check(
+            sum(m["content"].count(PROMPT) for m in messages) == 1
+            and any(
+                m["role"] == "user" and m["content"].endswith(PROMPT) for m in messages
+            ),
             "prompt",
         )
         if not args.live:
@@ -209,7 +274,7 @@ def main():
             j = i % len(clients)
             for name in clients[j:] + clients[:j]:
                 row = sample(name, binaries[name], task, templates[name], True)
-                pilot.score(grader, task, row)
+                score(grader, task, row)
                 for key in ("messages", "stdout", "completion", "usage"):
                     row.pop(key, None)
                 print(json.dumps(row), file=output, flush=True)
