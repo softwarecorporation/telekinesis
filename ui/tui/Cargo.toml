@@ -16,7 +16,7 @@ path = "src/main.rs"
 [features]
 default = ["pi-compat", "acp"]
 pi-compat = []
-acp = []
+acp = ["tokio/io-util", "tokio/io-std", "tokio/signal", "rustix/process"]
 mcp = ["rx4/mcp"]
 search = ["dep:darash"]
 computer-use = ["rx4/computer-use"]

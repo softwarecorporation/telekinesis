@@ -108,6 +108,25 @@ Methods: `initialize`, `session/new`, `session/list`, `session/prompt`,
 `{"sessionId":"<id from session/new>","prompt":"..."}`. Flags: `--cwd <dir>`,
 `--provider <id>`, `--model <name>`, `--mcp`, `--no-yolo`.
 
+### Run a trusted external ACP agent
+
+```bash
+tk acp-client "Summarize this project" -- /path/to/agent --stdio
+# Try the existing tk host as the child (requires a configured provider):
+tk acp-client "What is 2 + 2?" -- tk acp --no-yolo
+```
+
+`acp-client` runs one text prompt in a new ACP v1 session in the current
+directory. Everything after `--` is the executable and its literal arguments.
+Assistant text streams to stdout; diagnostics go to stderr. The original
+`tk acp` host returns final text only. Ctrl+C requests cancellation and exits
+nonzero, as do protocol errors and incomplete turns.
+
+The client cancels every permission request and provides no filesystem or
+terminal services. **This is not a sandbox:** the child inherits your environment
+and OS privileges and can run tools independently. Configure authentication
+and restrictions in the agent before launching it.
+
 ## 7. AVO loop (scripts only)
 
 Optional NVIDIA Agentic Variation Operator loop; no `tk avo` subcommand.

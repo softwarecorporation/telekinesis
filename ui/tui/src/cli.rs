@@ -18,6 +18,12 @@ pub enum Command {
     Auto(ExecArgs),
     #[cfg(feature = "acp")]
     Acp(AcpArgs),
+    #[cfg(feature = "acp")]
+    AcpClient {
+        prompt: String,
+        program: String,
+        args: Vec<String>,
+    },
     Tui {
         continue_session: bool,
         approval_bypass: Option<bool>,
@@ -138,15 +144,25 @@ pub fn parse_command(args: &[String], interactive: bool) -> Result<Command, Stri
             provider: rest.get(1).cloned(),
         }),
         Some("exec") => Ok(Command::Exec(parse_exec_args(&rest[1..])?)),
-        Some("acp") => {
-            #[cfg(feature = "acp")]
+        #[cfg(feature = "acp")]
+        Some("acp-client") => match &rest[1..] {
+            [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::Help),
+            [prompt, sep, program, args @ ..]
+                if sep == "--" && !prompt.trim().is_empty() && !program.is_empty() =>
             {
-                Ok(Command::Acp(parse_acp_args(&rest[1..])?))
+                Ok(Command::AcpClient {
+                    prompt: prompt.clone(),
+                    program: program.clone(),
+                    args: args.to_vec(),
+                })
             }
-            #[cfg(not(feature = "acp"))]
-            {
-                Err("ACP requires a rebuild with --features acp (on by default)".to_string())
-            }
+            _ => Err("Usage: tk acp-client <prompt> -- <program> [args...]".into()),
+        },
+        #[cfg(feature = "acp")]
+        Some("acp") => Ok(Command::Acp(parse_acp_args(&rest[1..])?)),
+        #[cfg(not(feature = "acp"))]
+        Some("acp" | "acp-client") => {
+            Err("ACP requires a rebuild with --features acp (on by default)".to_string())
         }
         Some("--help") | Some("-h") => Ok(Command::Help),
         Some("--version" | "-v") => Ok(Command::Version),
@@ -205,6 +221,7 @@ pub fn print_help() {
     println!(
         "                       (--cwd <dir>, --provider <id>, --model <name>, --mcp, --no-yolo)"
     );
+    println!("  tk acp-client <prompt> -- <program> [args...]  Stream one turn from a trusted ACP agent; deny permission requests");
     println!("  tk --no-yolo    Headless stdin run that denies Ask-class tools");
     println!(
         "  tk login <provider>  OAuth login (openai, claude, grok, gemini, copilot, kimi; antigravity not supported yet)"
@@ -338,6 +355,12 @@ pub fn run() -> anyhow::Result<()> {
             .sync_scope(Default::default(), || crate::auto::run_auto(exec)),
         #[cfg(feature = "acp")]
         Ok(Command::Acp(acp)) => run_acp(acp),
+        #[cfg(feature = "acp")]
+        Ok(Command::AcpClient {
+            prompt,
+            program,
+            args,
+        }) => crate::acp_client::run(&program, &args, &prompt),
         Ok(Command::Tui {
             continue_session,
             approval_bypass,

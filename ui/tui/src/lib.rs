@@ -1,5 +1,7 @@
 #[cfg(feature = "acp")]
 pub mod acp;
+#[cfg(feature = "acp")]
+mod acp_client;
 pub mod apikey;
 pub mod app;
 mod auto;
