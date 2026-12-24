@@ -90,7 +90,16 @@ def serve(proc, trial, directory):
             else:
                 path, body = json.loads(line)
                 reply = forward(db, trial, path, body, log)
-            proc.stdin.write(json.dumps(reply).encode() + b'\n')
-            proc.stdin.flush()
+            try:
+                proc.stdin.write(json.dumps(reply).encode() + b'\n')
+                proc.stdin.flush()
+            except BrokenPipeError:
+                # A timed-out CLI can exit while the host settles its last request.
+                # The ledger already contains the charge. Still grade its files.
+                try:
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+                break
     db.close()
     return attempts

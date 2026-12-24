@@ -46,22 +46,20 @@ them as part of an offline dry-run check.
 
    ```sh
    rustup target add aarch64-unknown-linux-gnu
-   (cd ui/tui && cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.36)
-   install -m 755 ui/tui/target/aarch64-unknown-linux-gnu/release/tk .amp/in/luna/bin/candidate
-   shasum -a 256 .amp/in/luna/bin/candidate ui/tui/Cargo.lock
-   git rev-parse HEAD
-   git diff -- ui/tui/Cargo.toml ui/tui/Cargo.lock
+   git worktree add --detach .amp/in/luna/source ff7611ee7109a1ec6e5c9dbd9309eda62c783c69
+   (cd .amp/in/luna/source/ui/tui && cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.36)
+   install -m 755 .amp/in/luna/source/ui/tui/target/aarch64-unknown-linux-gnu/release/tk .amp/in/luna/bin/candidate
+   shasum -a 256 .amp/in/luna/bin/candidate .amp/in/luna/source/ui/tui/Cargo.lock
    rustc --version
-   cargo zigbuild --version
+   cargo-zigbuild --version
    zig version
    ```
 
-   The copy command assumes Cargo's default target directory. Adjust its source
-   if `CARGO_TARGET_DIR` is set. Keep the build command, source revision, dirty
-   diff, lockfile hash, toolchain versions, and binary hash with the private run
-   records. A package version alone does not identify a candidate built from a
-   modified checkout. Use the checked-out default features, not `--features full`.
-   `--locked` fixes dependency resolution but does not make source edits immutable.
+   The copy command assumes Cargo's default target directory. Adjust it if
+   `CARGO_TARGET_DIR` is set. The measured build used rustc 1.98.1,
+   cargo-zigbuild 0.23.0 and Zig 0.17.0, with default features, not release PGO.
+   Binary SHA-256: `0397cee57f6ff1595891668efdfe963b2e901f7ddf65291df64b0b9b99ddd1db`.
+   Lockfile SHA-256: `f57eef3634e98812a1469d2eb22ebb824d6c8dc81d1f87e64fe56cbce555178f`.
 
 The installed versions are defined in the scripts.
 
@@ -121,7 +119,9 @@ pass the last ten identifiers to `--tasks` with `--clients tk candidate --repeat
 - `local.py` reads task files from pinned Git objects. The task image excludes
   `verify.sh`. Grading injects the trusted verifier only after the agent exits.
   `todo_feature` also needs the verifier's `todo-old.json` reset fixture.
-  Avoid the adapter's early-control `node:22` fallback by running setup first.
+  This scores verifier acceptance. In particular, `csv2json`, `logparse` and
+  `dedupe_emails` can accept correct files without checking that the agent
+  also supplied a reusable Python script. Run setup first to use Ubuntu.
 - `terminal.py` uses digest-pinned Python 3.12 or 3.13 images, with Git,
   ripgrep, tmux, and procps. Verifier packages are installed during preparation.
   The two older tasks use preinstalled pytest instead of online bootstrap.
@@ -264,29 +264,43 @@ keys and invalid rows. `--write` creates a new file and refuses to overwrite one
 It exports selected measurement fields, not transcripts. With no `--batches`,
 the reporter reads `bench/luna/results.jsonl`.
 
+The first four batches (`main`, `refs`, `terminal`, `pair`) predate per-run
+manifests. They require `--legacy main refs terminal pair` on live export.
+Their rows lack binary, image and prompt hashes. The exporter rejects differences
+in those identities where recorded, but cannot verify them retroactively.
+The early runners also lacked attempted-request counts. The proxy stopped
+serving after 50 requests in the first local batches; later batches returned
+a local HTTP 400 for further requests. No trial got more than 50 upstream calls.
+Two ontology runs with unavailable verifier dependencies were excluded and
+repeated after provisioning offline wheels. Calibration and initial DeepSWE
+setup runs without `procps` were excluded.
+
 ## Interpret timing and limits
 
 `wall_s` starts after the sidecar is ready and ends when the agent command exits.
 It includes Docker exec overhead, inference, and tools. It excludes preparation,
 grading, and container teardown. The agent deadline is 300 seconds for local
 tasks, 900 seconds for `cancel-async-tasks`, and 1,200 seconds for other public
-tasks. Calibration follows the nonlocal deadline. A timeout can still pass if
-the submitted work passes verification.
+tasks. The local limit is shorter than upstream's 1,200 seconds on hard tasks.
+The earlier Terminal-Bench batch allowed 1,200 seconds for all six task types,
+including cancellation, which later runs cap at 900 seconds. A timeout can
+still pass if the submitted work passes verification.
 
 For each report table, shared timing uses only the same task/repeat pairs where
-every listed client both passes and exits zero. The table reports median and
+every listed client passes and exits zero within its deadline. The table reports median and
 minimum-to-maximum wall time on that intersection. The four-client full-suite
 table and nine-client local table therefore have different timing populations.
 Extra tasks use a separate `tk` versus `candidate` table. An empty intersection
-prints `n/a`. Shared timing is not typical latency across all attempts, and
-report inclusion does not explicitly test `wall_s` against the deadline.
+prints `n/a`. Shared timing is not typical latency across all attempts.
 
 Agent containers have a 1.25 CPU quota, 4 GiB RAM, no extra swap, a 512-process
 limit, and `no-new-privileges`. There is no fixed CPU affinity. The sidecar and
 host meter are outside that cgroup. Terminal verifiers use 1.25 CPUs and 4 GiB;
 DeepSWE verifiers use 2 CPUs and 8 GiB. `peak_bytes` reads the agent container's
-`memory.peak` before grading and excludes sidecar and host memory. Default
-two-worker execution can add contention and is not upstream's serial schedule.
+`memory.peak` before grading and excludes sidecar and host memory. Our batches
+ran concurrently with two to four workers each, including other build activity.
+The candidate ran later than most baseline trials. Host contention, cache state
+and provider load can change timing, so these are descriptive measurements.
 
 Calls and tokens come from the host meter, not equivalent native tool-call
 events. The reporter's `At 50 calls` column counts forwarded requests, not all
