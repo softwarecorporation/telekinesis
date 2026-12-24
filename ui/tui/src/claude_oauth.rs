@@ -212,6 +212,7 @@ fn messages_body(
         .is_some_and(|m| cached(m).is_some());
     if let Some(effort) = reasoning_effort.filter(|_| !mid_tool_loop || replayable) {
         let budget = match effort {
+            "none" => return body,
             "medium" => 4_096,
             "high" => 8_192,
             "xhigh" => 16_384,
@@ -596,6 +597,20 @@ mod tests {
             String::from_utf8_lossy(&request).into_owned()
         });
         (url, handle)
+    }
+
+    #[test]
+    fn none_effort_omits_thinking_and_keeps_default_token_limit() {
+        let body = messages_body(
+            &[Message::user("hello")],
+            &None,
+            "claude-sonnet-4-5",
+            &[],
+            Some("none"),
+            &HashMap::new(),
+        );
+        assert!(body.get("thinking").is_none());
+        assert_eq!(body["max_tokens"], 8192);
     }
 
     #[tokio::test]
