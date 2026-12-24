@@ -989,6 +989,7 @@ impl App {
         } else {
             self.insert_at_cursor(&pasted);
         }
+        self.refresh_slash_suggestions();
         self.file_suggestions.clear();
         self.pending_file_query = None;
     }
@@ -2072,6 +2073,10 @@ impl App {
         let Some(command) = self.slash_suggestions.get(self.slash_choice).cloned() else {
             return;
         };
+        self.refresh_slash_suggestions();
+        if !self.slash_suggestions.contains(&command) {
+            return;
+        }
         self.snapshot_undo();
         self.input = format!("{command} ");
         self.cursor_to_end();
@@ -3413,6 +3418,23 @@ mod tests {
         app.choose_file();
         assert_eq!(app.input, "review @src/markdown.rs ");
         assert!(app.file_suggestions.is_empty());
+    }
+
+    #[test]
+    fn pasted_arguments_cannot_be_replaced_by_stale_slash_choices() {
+        for (prefix, suffix) in [("/res", "ume 2"), ("/queue", " clear")] {
+            let mut app = App::new();
+            app.input = prefix.into();
+            app.cursor_to_end();
+            app.refresh_slash_suggestions();
+            let stale = app.slash_suggestions.clone();
+            assert!(!stale.is_empty());
+            app.paste(suffix);
+            assert!(app.slash_suggestions.is_empty());
+            app.slash_suggestions = stale;
+            app.choose_slash_command();
+            assert_eq!(app.input, format!("{prefix}{suffix}"));
+        }
     }
 
     #[test]
