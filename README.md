@@ -10,6 +10,35 @@ telekinesis is the CLI + TUI host for the [rotary](https://github.com/softwareco
 OAuth login, pi-compatible JSONL v3 sessions, and an ACP JSON-RPC server over
 stdio.
 
+## Speed, memory and accuracy
+
+Both tk builds passed **5 of 5** HumanEval tasks on GLM-5.3. Each CLI got
+one attempt at the same five Python functions. Times include the model call.
+Peak memory is the median peak RSS of the launched process, not its whole
+process tree. These small, separately timed batches don't establish a winner.
+
+| CLI | Median wall | Median CPU | Peak memory | Tests passed |
+| --- | ---: | ---: | ---: | ---: |
+| tk 0.6.31 candidate | 1.35 s | 12 ms | 5.98 MiB | 5/5 |
+| tk 0.6.30 | 1.79 s | 15 ms | 5.88 MiB | 5/5 |
+| [FX](https://github.com/vercel-labs/fx) | 1.90 s | 38 ms | 6.45 MiB | 5/5 |
+| [Pikachu](https://github.com/govijr/Pikachu) | 2.11 s | 28 ms | 9.73 MiB | 0/5 |
+| [Codex](https://github.com/openai/codex) | 4.18 s | 422 ms | 87.34 MiB | 5/5 |
+| [Pi](https://github.com/earendil-works/pi) | 6.35 s | 1,357 ms | 171.94 MiB | 4/5 |
+| [OpenCode](https://github.com/anomalyco/opencode) | 6.81 s | 2,196 ms | 397.11 MiB | 1/5 |
+| [Oh My Pi](https://github.com/can1357/oh-my-pi) | 7.69 s | 2,199 ms | 630.81 MiB | 5/5 |
+| [Crush](https://github.com/charmbracelet/crush) | 7.81 s | 270 ms | 81.78 MiB | 4/5 |
+
+The primary score grades CLI output as Python after normalizing fences and
+indentation. Removing Pikachu's usage footer alone raised its score to 5/5.
+An extra indentation repair brought Crush and OpenCode to 5/5. Pikachu ran
+without save or undo because its default snapshot timed out in the sandbox.
+
+In a separate [paired editing pilot](bench/comparison/paired.json), tk passed
+8/8 with feedback on and 8/8 with it off. Two models each tried two fixtures
+twice. This pilot found no accuracy gain. See the [raw trials, versions,
+other references and reproduction steps](bench/comparison/README.md).
+
 ## Terminal UI
 
 The native inline TUI keeps completed output in your terminal's scrollback.

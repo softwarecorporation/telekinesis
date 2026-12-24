@@ -1,11 +1,11 @@
 # Five live coding tasks on GLM-5.3
 
-TK 0.6.30 passed all five tasks and had the lowest median process peak RSS
-in these runs, 5.88 MiB. Its median wall time was 1,785.40 ms, including
-a median 1,761.86 ms in the model adapter. FX took 1,899.82 ms and its
-range overlapped TK's. These measurements don't establish a speed advantage.
+TK 0.6.30 and the 0.6.31 candidate both passed all five tasks. Median
+wall time fell from 1,785.40 to 1,349.68 ms, while median time in the
+model adapter fell from 1,761.86 to 1,331.08 ms. Median peak RSS rose
+from 5.88 to 5.98 MiB. These runs don't establish a speed advantage.
 
-All 40 requests returned GLM-5.3 responses. Each client got one attempt at
+All 45 requests returned GLM-5.3 responses. Each client got one attempt at
 each of the same five [HumanEval](https://github.com/openai/human-eval)
 Python functions. Times and memory are medians, with the minimum and maximum
 in parentheses. **Passed** is the primary stdout score. The last two columns
@@ -14,6 +14,7 @@ show separate grading checks, not additional attempts.
 | CLI | Replies | Wall ms | Adapter ms | CPU ms | Peak MiB | Passed | Indent | No footer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | tk-before | 5 | 1785.40 (1120.07–2228.78) | 1761.86 | 14.79 | 5.88 (5.84–5.91) | 5/5 | 5/5 | — |
+| tk-after | 5 | 1349.68 (1019.47–4772.72) | 1331.08 | 12.26 | 5.98 (5.94–6.06) | 5/5 | 5/5 | — |
 | fx | 5 | 1899.82 (1709.96–5533.49) | 1739.93 | 37.60 | 6.45 (6.39–6.47) | 5/5 | 5/5 | — |
 | codex | 5 | 4182.74 (2341.13–6499.20) | 2688.50 | 421.54 | 87.34 (87.05–87.95) | 5/5 | 5/5 | — |
 | pi | 5 | 6353.86 (5090.84–10714.37) | 2458.82 | 1357.05 | 171.94 (166.91–174.55) | 4/5 | 4/5 | — |
@@ -36,6 +37,19 @@ its release build finished. [Pikachu and Oh My Pi](pikachu-omp.jsonl)
 alternated in a later batch. The 15-core Mac had one-minute load averages
 of 52, 34, and 46 at the start of these batches. Model latency and host
 load vary too much to infer a speed ranking from these samples.
+
+The run notes place the [0.6.31 candidate](tk-after.jsonl) last, at a
+lower load of about 12, and identify it as
+[d44327b](https://github.com/softwarecorporation/telekinesis/commit/d44327b2b67948643ffb2dce5a90cad148dae257).
+The release executable grew from 7,706,496 to 9,178,816 bytes. The JSONL
+records timings and grades, not build revisions or host load.
+
+The separate [editing pilot](paired.json) used an earlier 0.6.31 build
+and the [native paired runner](https://github.com/softwarecorporation/telekinesis/blob/d44327b2b67948643ffb2dce5a90cad148dae257/bench/harbor/README.md).
+Each model tried `ports` and `inventory` twice with feedback off and twice
+with it on. GLM-5.3 passed 4/4 per arm
+(13 model calls off, 14 on). GLM-5.3 Flash passed 4/4 per arm (12 calls
+each). The runner records the binary digest and per-run metrics. Cost is unknown.
 
 Measured versions: [TK v0.6.30](https://github.com/tschk/telekinesis/tree/2359c330afac444a132c1664761c989c53735ecb),
 [FX 0.0.5](https://github.com/vercel-labs/fx), [Codex CLI 0.165.0](https://github.com/openai/codex)
