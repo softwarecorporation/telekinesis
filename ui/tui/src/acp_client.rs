@@ -144,6 +144,11 @@ pub(crate) async fn run(program: &str, args: &[String], prompt: &str) -> Result<
         .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("cannot start ACP agent {program}"))?;
+    #[cfg(unix)]
+    let group = child
+        .id()
+        .and_then(|id| rustix::process::Pid::from_raw(id as i32))
+        .context("missing ACP process group")?;
     let mut client = Client {
         input: child.stdin.take().context("missing agent stdin")?,
         output: BufReader::new(child.stdout.take().context("missing agent stdout")?).lines(),
@@ -153,16 +158,26 @@ pub(crate) async fn run(program: &str, args: &[String], prompt: &str) -> Result<
     let result = tokio::select! {
         result = client.turn(prompt) => result,
         signal = tokio::signal::ctrl_c() => {
-            signal?;
             if let Some(sid) = &client.session {
                 let cancel = json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":sid}});
                 let _ = timeout(Duration::from_secs(1), client.send(cancel)).await;
             }
-            Err(anyhow::anyhow!("ACP turn cancelled"))
+            signal.context("cannot listen for Ctrl+C").and(Err(anyhow::anyhow!("ACP turn cancelled")))
         }
     };
     drop(client.input);
-    match timeout(Duration::from_secs(1), child.wait()).await {
+    let exit = timeout(Duration::from_secs(1), child.wait()).await;
+    // A cancelled agent can exit on EOF without stopping its tools.
+    #[cfg(unix)]
+    if result.is_err() || !matches!(&exit, Ok(Ok(status)) if status.success()) {
+        use rustix::process::{kill_process_group, Signal};
+        if let Err(error) = kill_process_group(group, Signal::KILL) {
+            if error != rustix::io::Errno::SRCH {
+                eprintln!("cannot stop ACP process group: {error}");
+            }
+        }
+    }
+    match exit {
         Ok(status) => {
             result?;
             let status = status?;

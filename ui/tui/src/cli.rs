@@ -165,7 +165,7 @@ pub fn parse_command(args: &[String], interactive: bool) -> Result<Command, Stri
             Err("ACP requires a rebuild with --features acp (on by default)".to_string())
         }
         Some("--help") | Some("-h") => Ok(Command::Help),
-        Some("--version") => Ok(Command::Version),
+        Some("--version" | "-v") => Ok(Command::Version),
         _ if interactive
             && rest.iter().all(|arg| {
                 is_continue_arg(arg) || matches!(arg.as_str(), "--yolo" | "--no-yolo")
@@ -285,14 +285,6 @@ pub fn print_help() {
 
 pub fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if args
-        .iter()
-        .take_while(|a| a.as_str() != "--")
-        .any(|a| a == "--version" || a == "-v")
-    {
-        println!("tk {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     match parse_command(&args, interactive) {
         Ok(Command::Login { provider }) => run_login(provider.as_deref()),
