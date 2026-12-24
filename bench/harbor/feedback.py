@@ -69,10 +69,7 @@ def sandbox(image, network):
     return info["Id"], network or "none"
 
 
-def trial(image, network, model, task, feedback):
-    prompt, files, expected = TASKS[task]
-    payload = dict(prompt=prompt, files=files, targets=list(expected), model=model,
-                   feedback=feedback, smoke=SMOKE if network == "none" else None)
+def container(image, network, payload):
     name = "tk-feedback-" + uuid.uuid4().hex
     try:
         raw = docker(
@@ -86,7 +83,17 @@ def trial(image, network, model, task, feedback):
     except (subprocess.TimeoutExpired, KeyboardInterrupt):
         docker("rm", "-f", name)
         raise
-    result = json.loads(raw)
+    return json.loads(raw)
+
+
+def trial(image, network, model, task, feedback):
+    prompt, files, expected = TASKS[task]
+    payload = dict(prompt=prompt, files=files, targets=list(expected), model=model,
+                   feedback=feedback, smoke=SMOKE if network == "none" else None)
+    return grade(container(image, network, payload), expected, feedback)
+
+
+def grade(result, expected, feedback):
     hashes = {path: hashlib.sha256(text.encode()).hexdigest() for path, text in expected.items()}
     status = result["status"]
     if status not in ("ok", "timeout", "exec_error", "invalid_json"):
@@ -100,8 +107,8 @@ def trial(image, network, model, task, feedback):
                                   or value < 0):
             raise ValueError("invalid metric")
         row[key] = value
-    if row["tool_calls"] is None and status in ("ok", "wrong_files"):
-        raise SystemExit("Missing TK_EXEC_METRICS support in image")
+    if feedback is not None and row["tool_calls"] is None and status in ("ok", "wrong_files"):
+        raise SystemExit("Missing TK_EXEC_METRICS support in tk")
     return row
 
 
@@ -126,7 +133,7 @@ def mean_known(values):
     return {"n": len(known), "mean": statistics.mean(known) if known else None}
 
 
-def benchmark(image, network, models, repeats):
+def paired(models, repeats, run):
     runs, reports = [], {}
     for model in models:
         pairs = []
@@ -135,12 +142,26 @@ def benchmark(image, network, models, repeats):
                 first = len(pairs) % 2
                 pair = {}
                 for arm in (first, 1 - first):
-                    row = trial(image, network, model, task, arm)
+                    row = run(model, task, arm)
                     runs.append(dict(model=model, task=task, repeat=repeat, **row))
                     pair[arm] = row
                 pairs.append((pair[0], pair[1]))
         reports[model] = summary(pairs)
-    return dict(smoke=network == "none", image=image, runs=runs, models=reports)
+    return dict(runs=runs, models=reports)
+
+
+def preflight(models, check):
+    for model in models:
+        for arm in (0, 1):
+            if check(model, arm) is not True:
+                raise SystemExit(f"Preflight failed for {model} TK_FEEDBACK={arm}: expected two tool starts and duplicate-read elision only when enabled")
+
+
+def benchmark(image, network, models, repeats):
+    if network != "none":
+        preflight(models, lambda model, arm: container(image, "none", dict(probe=True, model=model, feedback=arm)))
+    report = paired(models, repeats, lambda *args: trial(image, network, *args))
+    return dict(smoke=network == "none", image=image, **report)
 
 
 def main():
@@ -152,9 +173,11 @@ def main():
     args = parser.parse_args()
     if bool(args.live_network) != bool(args.model) or args.repeats < 1:
         parser.error("supply --live-network and --model together; repeats must be positive")
-    models = args.model or ["offline-stub"]
+    models = [re.sub(r"^openai/", "", model, flags=re.I) for model in args.model or ["offline-stub"]]
     if len(set(models)) != len(models) or not all(re.fullmatch(r"[\w][\w.:/-]*", m) for m in models):
         parser.error("use unique public model identifiers")
+    if any(m.lower().startswith("openai/") for m in models):
+        parser.error("repeated provider prefix")
     try:
         report = benchmark(*sandbox(args.image, args.live_network), models, args.repeats)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):

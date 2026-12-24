@@ -11,7 +11,7 @@ See [PLAN.md](./PLAN.md) for phases, adapter design, and model lock.
 These are not Terminal-Bench scores. Run from the repository root with Python 3.10+.
 
 ```sh
-python3 -B -m unittest discover -s bench/harbor -p test_feedback.py
+python3 -B -m unittest discover -s bench/harbor -p 'test_feedback*.py'
 # Offline Docker smoke: use a trusted, already cached image with python3.
 python3 -B bench/harbor/feedback.py --image node:22
 ```
@@ -19,7 +19,50 @@ python3 -B bench/harbor/feedback.py --image node:22
 Smoke runs a fixed Python stand-in for `tk` with networking disabled. Expect
 `smoke: true` and eight successful trials. The metrics are synthetic.
 
-### Run live trials
+### Run a native Apple Silicon pilot
+
+Use a trusted arm64 `tk` binary. Without `--live`, a loopback server scripts
+the real read, edit, and write tools, and the parent grades files after exit.
+Without `--paired`, the runner performs one transport and grading check per
+model and task. It sets neither switch and reports **no treatment effect**.
+This works with a release binary that lacks metrics.
+
+```sh
+python3 -B bench/harbor/feedback_mac.py /path/to/tk-before
+python3 -B bench/harbor/feedback_mac.py /path/to/tk-candidate --paired --repeats 1
+```
+
+For live calls, provide only `ZAI_CODING_PLAN_KEY` through your secret manager.
+The mediator consumes Coding Plan quota for `glm-5.3` and `glm-5.3-flash`.
+It uses the fixed Z.AI coding endpoint without redirects, proxies, or a
+pay-as-you-go fallback. Two repeats run 16 trials, each capped at eight
+requests and 120 seconds for `tk`. Save stdout to a new file:
+
+```sh
+set -C
+python3 -B bench/harbor/feedback_mac.py /path/to/tk-candidate --paired --live --repeats 2 > candidate.json
+```
+
+`sandbox-exec` denies access by default. It permits the trusted binary, system
+loader, temporary files, and one loopback port. The child gets a random local
+token instead of the provider credential. The mediator forwards the conversation
+with normalized workspace paths, offers only `read`, `edit`, and `write`, and
+rebuilds calls using exact fixture filenames and bounded string arguments.
+It returns synthetic completion text, never the upstream response verbatim.
+Native token totals use the mediator's provider reports, including for old
+binaries. Missing usage and USD remain null. Docker and native timings are
+not interchangeable.
+
+### Verify the candidate before comparing arms
+
+Both runners check each model offline before starting live pairs. The probe
+requests the same file twice and inspects the tool results sent back to the
+model. It requires two tool starts, both copies with `TK_FEEDBACK=0`, and an
+elision notice instead of the second copy with `TK_FEEDBACK=1`. A mismatch
+stops the run before any upstream request. This verifies deduplication, not
+each individual feedback rule. The candidate must switch both together.
+
+### Run Docker trials
 
 Live calls can cost money. Use a disposable Docker host with no exposed host
 services. **Do not supply keys to the runner or put them in the image.**
@@ -27,8 +70,8 @@ services. **Do not supply keys to the runner or put them in the image.**
 1. Build a clean Linux image with Python 3, a shell, and the release `tk` binary
    in `/usr/local/bin`. Include its runtime libraries, but no source tree, user
    config, volumes, or credentials. Confirm that the build implements both
-   `TK_FEEDBACK=0/1` and `TK_EXEC_METRICS=1`. The runner sets the switch but
-   cannot detect a build that ignores it.
+   `TK_FEEDBACK=0/1` and `TK_EXEC_METRICS=1`. The runner strips `openai/`
+   from model IDs and rejects duplicates before launching containers.
 2. Create a dedicated network with `docker network create --internal tk-eval`.
    Attach only a trusted OpenAI-compatible inference gateway as `gateway`
    (`docker network connect --alias gateway tk-eval GATEWAY_CONTAINER`).

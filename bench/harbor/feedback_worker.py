@@ -1,12 +1,16 @@
-"""Executed only inside a disposable container, with the trial on stdin."""
+"""Docker worker and shared offline checks for the native sandbox runner."""
 
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 
@@ -22,6 +26,8 @@ def digest(path):
 
 def metrics(usage):
     roles = usage.get("roles", [])
+    if not roles:
+        return {"tool_calls": usage.get("tool_calls"), "cost_usd": usage.get("cost_usd")}
     requests = sum(r["requests"] for r in roles)
     reported = sum(r["reported_usage"] for r in roles)
     totals = {"tool_calls": usage.get("tool_calls"), "cost_usd": usage.get("cost_usd"),
@@ -32,7 +38,77 @@ def metrics(usage):
     return totals
 
 
+MARKER = "fixture-content-7402"
+
+
+def verified_reads(results, arm):
+    if len(results) != 2 or MARKER not in results[0]:
+        return False
+    if arm == 0:
+        return MARKER in results[1]
+    return MARKER not in results[1] and any(
+        word in results[1].lower() for word in ("unchanged", "elided", "duplicate", "already read", "identical")
+    )
+
+
+class Probe(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        if self.path != "/v1/chat/completions" or self.headers.get("Authorization") != "Bearer " + self.server.token:
+            self.send_error(403)
+            return
+        size = int(self.headers["Content-Length"])
+        if not 0 < size <= 512 * 1024:
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(size))
+        self.server.turn += 1
+        turn = self.server.turn
+        if turn <= 2:
+            fn = dict(name="read", arguments='{"path":"probe.txt"}')
+            delta = dict(tool_calls=[dict(index=0, id=f"probe_{turn}", type="function", function=fn)])
+        else:
+            self.server.results = [m["content"] for m in request["messages"] if m["role"] == "tool"]
+            delta = dict(content="Done.")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for choice in [dict(index=0, delta=delta), dict(index=0, delta={}, finish_reason="tool_calls" if turn <= 2 else "stop")]:
+            self.wfile.write(("data: " + json.dumps(dict(choices=[choice])) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def probe(model, arm, launcher):
+    with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Probe) as server:
+        root = Path(tmp).resolve()
+        (root / ".telekinesis").mkdir()
+        (root / ".telekinesis/prefs.json").write_text('{"plugins":{"model_mode":{"enabled":false}}}')
+        (root / "probe.txt").write_text("".join(f"{i} {MARKER}\n" for i in range(96)))
+        server.turn, server.results, server.token = 0, [], secrets.token_hex(32)
+        env = dict(PATH="/usr/local/bin:/usr/bin:/bin", HOME=str(root), TMPDIR=str(root),
+                   TK_FEEDBACK=str(arm), TK_EXEC_METRICS="1", TK_MAX_TURNS="3",
+                   OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", OPENAI_API_KEY=server.token)
+        cmd = [*launcher(root, server.server_port), "exec", "--json", "--provider", "openai",
+               "--model", model, "--effort", "low", "Read probe.txt twice."]
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+        thread.start()
+        try:
+            proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, input=b"", timeout=15)
+        finally:
+            server.shutdown()
+            thread.join()
+        if proc.returncode or server.turn != 3:
+            return False
+        result = json.loads(proc.stdout)
+        count = (result.get("usage") or {}).get("tool_calls")
+        return result.get("ok") is True and count == 2 and verified_reads(server.results, arm)
+
+
 def run(job):
+    if job.get("probe"):
+        return probe(job["model"], job["feedback"], lambda root, port: ["tk"])
     os.chdir("/tmp")
     Path("home/.telekinesis").mkdir(parents=True)
     Path("home/.telekinesis/prefs.json").write_text(

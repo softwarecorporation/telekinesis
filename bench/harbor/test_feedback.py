@@ -12,6 +12,32 @@ import feedback_worker
 
 
 class FeedbackTests(unittest.TestCase):
+    def test_absent_usage_is_not_zero(self):
+        for usage in ({}, {"roles": []}):
+            for field in feedback.METRICS:
+                self.assertIsNone(feedback_worker.metrics(usage).get(field))
+
+    def test_preflight_checks_tool_results_not_just_settings(self):
+        text = feedback_worker.MARKER
+        for arm in (0, 1):
+            self.assertEqual(feedback_worker.verified_reads([text, text], arm), arm == 0)
+            self.assertEqual(feedback_worker.verified_reads([text, "unchanged"], arm), arm == 1)
+            self.assertFalse(feedback_worker.verified_reads([text, "read error"], arm))
+
+    @patch("feedback.container", side_effect=[True, False])
+    def test_no_live_trial_until_both_probes_pass(self, container):
+        with self.assertRaisesRegex(SystemExit, "Preflight failed"):
+            feedback.benchmark("image", "internal", ["A"], 2)
+        self.assertEqual([c.args[1] for c in container.call_args_list], ["none", "none"])
+
+    @patch("sys.argv", ["feedback", "--image", "image", "--live-network", "private",
+                        "--model", "OpenAI/foo", "--model", "foo"])
+    @patch("sys.stderr")
+    def test_reject_duplicate_normalized_models(self, stderr):
+        with self.assertRaises(SystemExit) as caught:
+            feedback.main()
+        self.assertEqual(caught.exception.code, 2)
+
     def test_released_usage_requires_all_roles_to_report(self):
         main = dict(requests=1, reported_usage=1, input_tokens=11, output_tokens=2)
         child = dict(requests=1, reported_usage=1, input_tokens=6, output_tokens=0)
@@ -34,6 +60,8 @@ class FeedbackTests(unittest.TestCase):
             self.assertIn("--read-only", args)
             self.assertNotIn("--mount", args)
             job = json.loads(kwargs["input"])
+            if job.get("probe"):
+                return "true"
             self.assertIsNone(job["smoke"])
             jobs.append(job)
             prompt = job["prompt"]
