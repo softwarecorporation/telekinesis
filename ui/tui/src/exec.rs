@@ -100,6 +100,20 @@ fn exec_failure(json: bool, message: &str, usage: Option<serde_json::Value>) -> 
     std::process::exit(1);
 }
 
+#[cfg(unix)]
+fn stdin_has_input() -> std::io::Result<bool> {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+
+    let mut input = stdin();
+    if input.is_terminal() {
+        return Ok(false);
+    }
+    let mut fds = [PollFd::new(&input, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec::default()))?;
+    // EOF can also be readable. Only probe a byte when input is ready.
+    Ok(fds[0].revents().contains(PollFlags::IN) && input.read(&mut [0])? != 0)
+}
+
 pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
     run(parsed, None)
 }
@@ -116,6 +130,22 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     if parsed.help {
         exec_help();
         return Ok(());
+    }
+    #[cfg(unix)]
+    if parsed.prompt.is_some() {
+        match stdin_has_input() {
+            Ok(true) => exec_failure(
+                parsed.json,
+                "Provide a prompt as arguments or on stdin, not both",
+                None,
+            ),
+            Err(error) => exec_failure(
+                parsed.json,
+                &format!("cannot read prompt from stdin: {error}"),
+                None,
+            ),
+            Ok(false) => {}
+        }
     }
     apply_prewalk_exec_env(
         parsed.prewalk,
