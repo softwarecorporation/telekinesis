@@ -313,7 +313,9 @@ fn file_history(agent: &Mutex<Agent>, command: &str, arg: &str) -> String {
         Err(error) => format!("File history: {error}"),
     };
     for path in agent.take_file_checkpoint_backups() {
-        message.push_str(&format!("\nRetained backup (inspect before deleting): {path:?}"));
+        message.push_str(&format!(
+            "\nRetained backup (inspect before deleting): {path:?}"
+        ));
     }
     message
 }
