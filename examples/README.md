@@ -14,6 +14,24 @@ cargo install telekinesis
 cargo install telekinesis --features full   # MCP + search + computer-use + skills + graph-memory
 ```
 
+To build for macOS 27 and later, run this in `ui/tui` with Xcode 27 or newer:
+
+```bash
+MACOSX_DEPLOYMENT_TARGET=27.0 cargo build --locked --release --features full --bin tk
+```
+
+## Terminal prompts
+
+```bash
+tk find the largest file
+tk help me debug this project
+tk --model grok-4.5 find the largest file
+tk -- explain --help in this project
+tk --json summarize this repo          # headless; no classification
+tk summarize this repo > summary.txt   # headless; no classification
+tk exec "summarize this repo"          # one headless turn
+```
+
 ## 1. Interactive TUI
 
 ```bash

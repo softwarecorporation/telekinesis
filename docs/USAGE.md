@@ -42,8 +42,6 @@ Default `tk` is the lightest useful coding CLI (`pi-compat` + rx4
 tk login grok
 tk login openai
 tk
-tk find the largest file
-tk help me debug this project
 
 tk exec "summarize this repo"
 tk exec --json --cwd /workspace "list the rust crates"
@@ -89,12 +87,8 @@ Shell quoting still applies to metacharacters. Exec flags such as `--provider`,
 `--model`, and `--cwd` are accepted; `--` ends option parsing for flag-like text.
 Explicit `tk exec` still requires a quoted multiword prompt.
 
-```bash
-tk --model grok-4.5 find the largest file
-tk -- explain --help in this project
-tk --json summarize this repo          # headless; no classification
-tk summarize this repo > summary.txt   # headless; no classification
-```
+See [terminal prompts](../examples/README.md#terminal-prompts) for model
+selection, literal flags, JSON output and redirection.
 
 The selected main model can answer a self-contained factual question in the
 routing call itself. On Unix, it can also select a local demonstration of `ls`
