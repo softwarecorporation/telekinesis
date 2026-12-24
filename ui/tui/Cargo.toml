@@ -1,6 +1,6 @@
 [package]
 name = "telekinesis"
-version = "0.6.30"
+version = "0.6.31"
 edition = "2021"
 license = "MPL-2.0"
 description = "AI coding agent TUI — rx4 harness + crepuscularity-tui, pi-first UX"
@@ -42,8 +42,8 @@ anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 rs_ai_oauth = "0.2.31"
-# Engine 0.8.0 with executing-session context and durable background results.
-rx4 = { git = "https://github.com/softwarecorporation/rotary", rev = "6c5d1938fdc0edd0f12811ec0a6ca65a1956d647", default-features = false, features = ["providers", "builtin-tools"] }
+# Engine 0.8.0 with turn checkpoints, steering and tool feedback.
+rx4 = { git = "https://github.com/softwarecorporation/rotary", rev = "37777d854217a05a58da670ef696964b59aa58bd", default-features = false, features = ["providers", "builtin-tools"] }
 telekinesis-router = { path = "../router", version = "0.3" }
 darash = { version = "0.6.0", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "charset", "http2", "json", "rustls-tls", "stream"] }

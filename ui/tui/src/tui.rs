@@ -251,7 +251,10 @@ pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
 }
 
 #[cfg(feature = "pi-compat")]
-fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow::Result<()> {
+pub(crate) fn restore_agent_session(
+    agent: &mut rx4::Agent,
+    session: &PiSession,
+) -> anyhow::Result<()> {
     use rx4::provider::Message;
 
     let mut messages: Vec<Message> = Vec::new();
@@ -299,8 +302,30 @@ fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow:
     }
     // Provider requests read Rotary's session, not the public message mirror.
     agent.clear_messages();
-    for message in messages {
+    let mut messages = messages.into_iter().peekable();
+    while let Some(message) = messages.next() {
+        if message.role == Role::Tool {
+            continue; // Orphan result without a preceding call batch.
+        }
+        let mut pending: Vec<_> = message
+            .tool_calls
+            .iter()
+            .map(|call| call.id.clone())
+            .collect();
         agent.append_message(message);
+        // Results must follow their own batch, even across earlier resumes.
+        while let Some(result) = messages.next_if(|m| m.role == Role::Tool) {
+            if let Some(index) = pending
+                .iter()
+                .position(|id| Some(id) == result.tool_call_id.as_ref())
+            {
+                pending.remove(index);
+                agent.append_message(result);
+            }
+        }
+        for id in pending {
+            agent.append_message(Message::tool(&id, "Session interrupted; outcome unknown."));
+        }
     }
     // The engine holds todos in memory only; the session is the durable copy.
     agent.set_todo_state(session.todos());
@@ -539,6 +564,10 @@ fn run_tui_with_prompt(
     #[cfg(feature = "pi-compat")]
     if let Some(session) = &loaded_session {
         restore_agent_session(&mut agent, session)?;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Err(error) = agent.enable_file_checkpoints() {
+        tracing::debug!(%error, "file undo unavailable");
     }
     #[cfg(feature = "pi-compat")]
     let pi_extensions = prefs
@@ -1033,7 +1062,8 @@ fn run_tui_with_prompt(
                                 app.submit_prompt(&agent, event_tx.clone());
                             }
                         }
-                        (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
+                        (KeyCode::Char('d'), KeyModifiers::CONTROL) if !app.input.is_empty() => {}
+                        (KeyCode::Char('c' | 'd'), KeyModifiers::CONTROL) => {
                             if app.busy
                                 || (app.providers_connecting && !app.queued_prompts.is_empty())
                             {
@@ -1043,11 +1073,6 @@ fn run_tui_with_prompt(
                                 // a second press (empty input) exits.
                                 app.clear_input();
                             } else {
-                                break;
-                            }
-                        }
-                        (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
-                            if app.input.is_empty() {
                                 break;
                             }
                         }
@@ -1774,7 +1799,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(event, AppEvent::Idle));
+        assert!(
+            matches!(&event, AppEvent::Idle { retained_backups } if retained_backups.is_empty())
+        );
         app.handle_event(event);
         app.dispatch_next(&agent, &tx);
         assert_eq!(app.input, "draft");
@@ -1783,6 +1810,40 @@ mod tests {
         assert!(app.input_history.is_empty());
         #[cfg(feature = "pi-compat")]
         assert_eq!(app.session.unwrap().0.message_count(), 0);
+    }
+
+    #[test]
+    fn prompt_exit_reports_each_retained_backup_even_after_failure_or_cancellation() {
+        for (failed, cancelled) in [(false, false), (true, false), (false, true)] {
+            let mut app = App::new();
+            app.busy = true;
+            if failed {
+                app.handle_event(AppEvent::PromptFailed {
+                    prompt: "retry".into(),
+                });
+            } else if cancelled {
+                app.cancel_turn();
+            }
+            let start = app.messages.len();
+            app.handle_event(AppEvent::Idle {
+                retained_backups: vec!["/work/.rx4-one".into(), "/work/.rx4-two\n".into()],
+            });
+            app.handle_event(AppEvent::Idle {
+                retained_backups: vec![],
+            });
+            assert!(!app.busy);
+            let warnings = &app.messages[start..];
+            assert_eq!(warnings.len(), 2);
+            assert!(warnings.iter().all(|message| message.role == "system"));
+            assert_eq!(
+                warnings[0].content,
+                r#"Retained backup (inspect before deleting): "/work/.rx4-one""#
+            );
+            assert_eq!(
+                warnings[1].content,
+                r#"Retained backup (inspect before deleting): "/work/.rx4-two\n""#
+            );
+        }
     }
 
     #[test]
@@ -1800,7 +1861,9 @@ mod tests {
         app.handle_event(AppEvent::PromptFailed {
             prompt: "retry".into(),
         });
-        app.handle_event(AppEvent::Idle);
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
         app.dispatch_next(&agent, &tx);
         assert!(app.queue_paused && !app.busy);
         assert_eq!(app.input, "retry");
@@ -1808,7 +1871,9 @@ mod tests {
         app.mcp_connecting = true;
         app.submit_prompt(&agent, tx.clone());
         assert_eq!(app.pending_mcp_prompt.take().as_deref(), Some("retry"));
-        app.handle_event(AppEvent::Idle);
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
         app.dispatch_next(&agent, &tx);
         assert!(!app.busy);
         handle_slash_command(&mut app, "/queue resume", &agent, &tx);
@@ -2065,6 +2130,41 @@ mod tests {
                     "fast: cobalt vault"
                 }));
             }
+        }
+    }
+
+    #[cfg(feature = "pi-compat")]
+    #[test]
+    fn resume_fills_only_missing_tool_results_before_next_turn_and_at_eof() {
+        use rx4::provider::Message;
+
+        let mut session = PiSession::new("/project", "session-model");
+        session.append_message(Role::User, "run the build");
+        for id in ["1", "2"] {
+            session.append(PiEntryType::Custom {
+                extension: pi::TOOL_CALL_EXTENSION.into(),
+                payload: serde_json::json!({"id": id, "name": "bash", "arguments": "{}"}),
+            });
+        }
+        session.append_tool_result("2", "compiled");
+        session.append_message(Role::User, "run the tests");
+        session.append(PiEntryType::Custom {
+            extension: pi::TOOL_CALL_EXTENSION.into(),
+            payload: serde_json::json!({"id": "1", "name": "bash", "arguments": "{}"}),
+        });
+
+        let mut agent = rx4::Agent::new();
+        restore_agent_session(&mut agent, &session).unwrap();
+        agent.append_message(Message::user("continue"));
+        let handle = agent.messages_handle();
+        let messages = handle.read();
+        assert_eq!(messages.len(), 8);
+        assert_eq!(messages[1].tool_calls.len(), 2);
+        assert_eq!(messages[2], Message::tool("2", "compiled"));
+        for index in [3, 6] {
+            assert_eq!(messages[index].tool_call_id.as_deref(), Some("1"));
+            assert!(messages[index].content.contains("interrupted"));
+            assert_eq!(messages[index + 1].role, Role::User);
         }
     }
 

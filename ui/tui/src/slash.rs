@@ -276,6 +276,49 @@ pub(crate) fn poll_extension_command(
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn file_history(agent: &Mutex<Agent>, command: &str, arg: &str) -> String {
+    let mut args = arg.split_whitespace().peekable();
+    let preview = command == "/changes";
+    let redo = command == "/restore" || (preview && args.next_if_eq(&"restore").is_some());
+    let count = args.next().unwrap_or("1").parse::<usize>();
+    let Ok(n @ 1..) = count else {
+        return "Expected a positive number of file-changing turns.".into();
+    };
+    if args.next().is_some() {
+        return "Usage: /changes [restore] [count], /undo [count] or /restore [count]".into();
+    }
+    let Ok(mut agent) = agent.try_lock() else {
+        return "Wait for the current turn to finish.".into();
+    };
+    let (undoable, redoable) = agent.file_checkpoint_counts();
+    if n > if redo { redoable } else { undoable } {
+        return format!("Eligible file turns: {undoable} to undo, {redoable} to restore. Only this session’s built-in edits in Git worktrees are tracked.");
+    }
+    let (action, result) = match (preview, redo) {
+        (true, false) => ("Would undo", agent.preview_undo(n)),
+        (true, true) => ("Would restore", agent.preview_redo(n)),
+        (false, false) => ("Undid", agent.undo(n)),
+        (false, true) => ("Restored", agent.redo(n)),
+    };
+    let mut message = match result {
+        Ok(paths) => {
+            let files = paths
+                .iter()
+                .map(|path| format!("{path:?}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("{action} {n} file-changing turn(s):\n{files}")
+        }
+        Err(error) => format!("File history: {error}"),
+    };
+    for path in agent.take_file_checkpoint_backups() {
+        message.push('\n');
+        message.push_str(&crate::app::backup_warning(&path));
+    }
+    message
+}
+
 pub(crate) fn handle_slash_command(
     app: &mut App,
     cmd: &str,
@@ -290,6 +333,13 @@ pub(crate) fn handle_slash_command(
 
     match command {
         "/quit" | "/exit" => {}
+        "/undo" | "/restore" | "/changes" => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let message = file_history(agent, command, arg);
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let message = String::from("File history requires Linux or macOS.");
+            push_system_message(app, message);
+        }
         "/queue" => match arg.trim() {
             "" | "list" if !app.queued_prompts.is_empty() => {
                 let rows = app
@@ -369,6 +419,8 @@ pub(crate) fn handle_slash_command(
                     /todo [item] — read or append .tasks/TODO.md\n\
                     /todos — show the agent's todo list\n\
                     /memory [query] — search MEMORY.md and memory/*.md\n\
+                    /changes [restore] [n] — preview file undo or restore\n\
+                    /undo [n] /restore [n] — undo or redo eligible file edits\n\
                     /clear — reset conversation\n\
                     /cost — show cost\n\
                     /usage — local usage stats\n\
@@ -622,12 +674,12 @@ pub(crate) fn handle_slash_command(
                                 return;
                             }
                         }
-                        *agent.messages.write() = session.messages();
-                        agent.session_handle().write().name =
-                            session.session_name().unwrap_or_default();
-                        let todos = session.todos();
-                        agent.set_todo_state(todos.clone());
-                        app.todos = todos;
+                        if let Err(error) = crate::tui::restore_agent_session(&mut agent, &session)
+                        {
+                            push_system_message(app, format!("Cannot resume session: {error}"));
+                            return;
+                        }
+                        app.todos = session.todos();
                         app.messages = restored_chat(&session);
                         app.session = Some((session, dir));
                         push_system_message(
@@ -998,8 +1050,13 @@ mod tests {
         ] {
             let files = session_files();
             let index = files.iter().position(|file| *file == path).unwrap() + 1;
+            agent
+                .try_lock()
+                .unwrap()
+                .append_message(rx4::provider::Message::user("previous session"));
             handle_slash_command(&mut app, &format!("/resume {index}"), &agent, &tx);
             let locked = agent.try_lock().unwrap();
+            assert_eq!(locked.message_count(), 0);
             assert_eq!(locked.session_handle().read().name, expected);
             assert!(locked.hooks.is_some());
         }
