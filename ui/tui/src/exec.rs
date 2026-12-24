@@ -32,9 +32,9 @@ pub struct ExecArgs {
 
 pub fn parse_effort_level(value: &str) -> Result<String, String> {
     match value {
-        "low" | "medium" | "high" | "xhigh" => Ok(value.to_string()),
+        "none" | "low" | "medium" | "high" | "xhigh" => Ok(value.to_string()),
         _ => Err(format!(
-            "effort must be low, medium, high, or xhigh (got {value})"
+            "effort must be none, low, medium, high, or xhigh (got {value})"
         )),
     }
 }
@@ -64,7 +64,7 @@ fn exec_help() {
     eprintln!("  --cwd <dir>     Workspace to run against (default: current directory)");
     eprintln!("  --provider <id> Use a configured provider (or TK_PROVIDER / model prefix)");
     eprintln!("  --model <name>  Override that provider's default model");
-    eprintln!("  --effort <lvl>  Reasoning effort: low (default), medium, high, xhigh");
+    eprintln!("  --effort <lvl>  Reasoning effort: none, low (default), medium, high, xhigh");
     eprintln!("  --thinking <lvl>  Alias for --effort (matches Codex/Pi flag names)");
     eprintln!("  --mcp           Discover and register MCP tools (skipped by default)");
     eprintln!("  --no-yolo       Deny Ask-class tools (default non-TTY/exec is AlwaysAllow)");
@@ -373,16 +373,26 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         exec_failure(json, &error.to_string(), Some(usage()));
     }
 
+    // rx4 can return Ok after the last allowed tool round. Only the transcript
+    // tail can be the answer; turn_complete also guesses from punctuation.
     let text = agent
         .messages
         .read()
-        .iter()
-        .rev()
-        .find(|message| {
-            matches!(message.role, Role::Assistant) && !message.content.trim().is_empty()
-        })
-        .map(|message| message.content.trim_end().to_string())
-        .unwrap_or_default();
+        .last()
+        .filter(|message| matches!(message.role, Role::Assistant) && message.tool_calls.is_empty())
+        .map(|message| message.content.trim_end())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            exec_failure(
+                json,
+                &format!(
+                    "incomplete turn: no final response (max_tool_iterations={})",
+                    agent.max_tool_iterations
+                ),
+                Some(usage()),
+            )
+        });
 
     if json {
         println!(
@@ -739,7 +749,7 @@ mod tests {
 
     #[test]
     fn exec_effort_defaults_to_low_and_accepts_known_levels() {
-        for level in ["low", "medium", "high", "xhigh"] {
+        for level in ["none", "low", "medium", "high", "xhigh"] {
             assert_eq!(parse_effort_level(level).unwrap(), level);
         }
         assert!(parse_effort_level("turbo").is_err());

@@ -38,6 +38,102 @@ fn idle_stdin_does_not_block_argv_validation() {
 }
 
 #[test]
+fn exec_requires_a_final_answer_after_tools() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    let tool = |text: &str| {
+        json!({"content":text, "tool_calls":[{
+            "index":0, "id":"call_1", "type":"function",
+            "function":{"name":"ls", "arguments":"{}"}
+        }]})
+    };
+    for (first, last, expected) in [
+        (tool(""), None, ""),
+        (tool("Checking."), None, ""),
+        (tool("Checking."), Some("  "), ""),
+        (tool("Checking."), Some("42\n"), "42"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut replies = std::iter::once(first)
+            .chain(last.map(|text| json!({"content":text})))
+            .peekable();
+        let server = std::thread::spawn(move || {
+            while replies.peek().is_some() {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).unwrap(), 0);
+                }
+                if request.starts_with("GET ") {
+                    write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                let size = request
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                reader.read_exact(&mut vec![0; size]).unwrap();
+                let delta = replies.next().unwrap();
+                let reason = if delta["tool_calls"].is_array() {
+                    "tool_calls"
+                } else {
+                    "stop"
+                };
+                let chunk = json!({
+                    "choices":[{"index":0,"delta":delta,"finish_reason":reason}],
+                    "usage":{"prompt_tokens":10,"completion_tokens":2}
+                });
+                let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let turns = if last.is_some() { 2 } else { 1 };
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .env_clear()
+            .env("HOME", home.path())
+            .current_dir(home.path())
+            .env("OPENAI_BASE_URL", url)
+            .env("OPENAI_API_KEY", "local-test")
+            .env("TK_EXEC_METRICS", "1")
+            .env("TK_MAX_TURNS", turns.to_string())
+            .args(["exec", "--json", "--provider", "openai", "--model", "gpt-5"])
+            .args(["--effort", "none", "test"])
+            .output()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let success = !expected.is_empty();
+        assert_eq!(
+            output.status.code(),
+            Some(if success { 0 } else { 1 }),
+            "{output:?}"
+        );
+        assert_eq!(result["ok"], success, "{output:?}");
+        assert_eq!(result["text"], expected);
+        assert_eq!(result["usage"]["roles"][0]["requests"], turns, "{output:?}");
+        assert_eq!(result["usage"]["roles"][0]["input_tokens"], turns * 10);
+        assert_eq!(result["usage"]["tool_calls"], 1);
+        if success {
+            assert!(result["error"].is_null());
+        } else {
+            assert!(result["error"].as_str().unwrap().contains("final response"));
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn mixed_prompts_report_json_failure() {
     for args in [&["--json", "hello"][..], &["exec", "--json", "hello"]] {
         let result = prompt_error(args, b"x");
