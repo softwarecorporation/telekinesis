@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -6,10 +6,10 @@ use std::time::Instant;
 use crepuscularity_tui::ratatui::text::Line;
 use crepuscularity_tui::{Template, TemplateContext, TemplateValue};
 use futures::StreamExt;
-use parking_lot::Mutex as ParkingMutex;
-use rx4::agent::{Agent, AgentError, CancellationHandle, Event as Rx4Event, ToolSource};
+use parking_lot::{Mutex as ParkingMutex, RwLock};
+use rx4::agent::{Agent, AgentError, Event as Rx4Event, ToolSource};
 use rx4::permissions::{Decision, PlanDecision, PlanProposal};
-use rx4::provider::{Provider, Role};
+use rx4::provider::{Message, Provider, Role};
 use rx4::subagent::{SubagentManager, SubagentStatus};
 use rx4::{ModelInfo, ModelRegistry, TodoState, TodoStatus};
 use tokio::sync::Mutex;
@@ -54,7 +54,7 @@ pub(crate) const MODELS_REFRESH_HINT: std::time::Duration = std::time::Duration:
 
 /// (command, description) — pi-style autocomplete shows the description next
 /// to each command name.
-pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
+pub(crate) const SLASH_COMMANDS: [(&str, &str); 28] = [
     ("/login", "sign in with a provider"),
     ("/providers", "browse and configure providers"),
     ("/provider", "alias for /providers"),
@@ -106,6 +106,7 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
     ("/help", "list commands and keys"),
     ("/quit", "quit"),
     ("/exit", "quit"),
+    ("/queue", "list follow-ups, undo the last or clear all"),
 ];
 
 pub(crate) fn slash_description(command: &str) -> &'static str {
@@ -463,9 +464,13 @@ fn close_streaming_assistant(messages: &mut [ChatMessage]) {
 }
 
 fn open_assistant_after_tools(messages: &mut Vec<ChatMessage>) {
-    if messages.last().is_some_and(|message| {
-        message.role == "assistant" && message.is_streaming && !message.is_tool
-    }) {
+    // Steering and /queue can add rows in the middle of a streamed reply.
+    if messages
+        .iter()
+        .rev()
+        .find(|m| m.is_tool || m.role == "assistant")
+        .is_some_and(|m| m.is_streaming && !m.is_tool)
+    {
         return;
     }
     close_streaming_assistant(messages);
@@ -590,7 +595,8 @@ pub(crate) struct App {
     pub(crate) context_tokens: usize,
     pub(crate) context_window: usize,
     pub(crate) agent: Option<Arc<Mutex<Agent>>>,
-    pub(crate) cancellation: Option<CancellationHandle>,
+    pub(crate) steering: Option<Steering>,
+    stop_prompt: Option<tokio::sync::oneshot::Sender<()>>,
     pub(crate) cancellation_requested: bool,
     pub(crate) event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<AppEvent>>,
     pub(crate) approval_rx: Option<std::sync::mpsc::Receiver<PendingApproval>>,
@@ -642,14 +648,32 @@ pub(crate) struct App {
     /// Model preferred by prefs, applied once providers connect.
     #[allow(dead_code)]
     pub(crate) pending_model: Option<String>,
-    /// Prompts submitted before providers connected, flushed in order on ready.
-    pub(crate) queued_prompts: Vec<String>,
+    /// Pending prompts are not part of history or either session until dispatched.
+    pub(crate) queued_prompts: VecDeque<String>,
     pub(crate) subagent_manager: Option<Arc<ParkingMutex<SubagentManager>>>,
     pub(crate) project: String,
     pub(crate) branch: String,
     pub(crate) branch_checked: Option<Instant>,
     #[cfg(feature = "pi-compat")]
     pub(crate) session: Option<(PiSession, PathBuf)>,
+}
+
+// The agent mutex is held throughout prompt(). Mirror rx4's record_message
+// so the next tool iteration and the live history both see the steering.
+pub(crate) struct Steering {
+    session: Arc<RwLock<rx4::Session>>,
+    messages: Arc<RwLock<Vec<Message>>>,
+    cancellation: rx4::agent::CancellationHandle,
+}
+
+impl Steering {
+    pub(crate) fn new(agent: &Agent) -> Self {
+        Self {
+            session: agent.session_handle(),
+            messages: agent.messages_handle(),
+            cancellation: agent.cancellation_handle(),
+        }
+    }
 }
 
 pub(crate) enum AppEvent {
@@ -728,7 +752,8 @@ impl App {
             context_tokens: 0,
             context_window: 128_000,
             agent: None,
-            cancellation: None,
+            steering: None,
+            stop_prompt: None,
             cancellation_requested: false,
             event_rx: None,
             approval_rx: None,
@@ -762,7 +787,7 @@ impl App {
             model_provider: None,
             todos: TodoState::default(),
             pending_model: None,
-            queued_prompts: Vec::new(),
+            queued_prompts: VecDeque::new(),
             subagent_manager: None,
             project: project_name(),
             branch: "-".to_string(),
@@ -1087,6 +1112,7 @@ impl App {
     }
 
     pub(crate) fn cancel_turn(&mut self) {
+        self.clear_queue();
         if !self.busy {
             return;
         }
@@ -1094,6 +1120,13 @@ impl App {
             self.busy = false;
             self.cancellation_requested = true;
             return;
+        }
+        self.cancellation_requested = true;
+        if let Some(stop) = self.stop_prompt.take() {
+            let _ = stop.send(());
+        }
+        if let Some(steering) = &self.steering {
+            steering.cancellation.cancel();
         }
         if self.permission_prompt {
             self.resolve_permission(false);
@@ -1106,10 +1139,6 @@ impl App {
         }
         if self.plan_prompt {
             self.resolve_plan(false);
-        }
-        self.cancellation_requested = true;
-        if let Some(cancellation) = &self.cancellation {
-            cancellation.cancel();
         }
         for message in &mut self.messages {
             message.is_streaming = false;
@@ -1215,6 +1244,7 @@ impl App {
             + live
             + if self.permission_prompt { 3 } else { 0 }
             + if self.busy { 1 } else { 0 }
+            + usize::from(!self.queued_prompts.is_empty())
             + if !self.todos.items.is_empty() { 2 } else { 0 }
             + if self.busy && !self.active_plan.is_empty() {
                 2
@@ -1442,6 +1472,18 @@ impl App {
         tpl.set("has_slash_suggestions", !self.slash_suggestions.is_empty());
         tpl.set("slash_rows", TemplateValue::List(slash_rows));
         tpl.set("busy", self.busy);
+        tpl.set("has_queue", !self.queued_prompts.is_empty());
+        if let Some(next) = self.queued_prompts.front() {
+            let preview: String = next.chars().take(60).collect();
+            tpl.set(
+                "queue",
+                format!(
+                    "{} queued · ↑ undo · {}",
+                    self.queued_prompts.len(),
+                    preview.replace('\n', "↵")
+                ),
+            );
+        }
         tpl.set("auto_scroll", self.auto_scroll);
         tpl.set("scroll_offset", self.scroll_offset as i64);
         tpl.set("version", env!("CARGO_PKG_VERSION"));
@@ -1621,55 +1663,78 @@ impl App {
             return;
         }
 
-        self.input_history.insert(0, text.clone());
-        save_history(&self.input_history);
-        self.history_index = None;
-
-        self.messages.push(ChatMessage {
-            role: "user".to_string(),
-            content: text.clone(),
-            is_tool: false,
-            tool_name: String::new(),
-            tool_call_id: String::new(),
-            is_streaming: false,
-        });
-        #[cfg(feature = "pi-compat")]
-        self.append_session(PiEntryType::Message {
-            role: Role::User,
-            content: text.clone(),
-            tool_call_id: None,
-        });
-
-        self.clear_input();
-        self.cancellation_requested = false;
-
-        if self.providers_connecting {
-            self.queue_prompt(text);
+        if self.busy && self.cancellation_requested {
             return;
         }
+        self.clear_input();
+        self.dismiss_suggestions();
+        self.history_index = None;
+        if self.providers_connecting && self.queued_prompts.is_empty() {
+            push_system_message(
+                self,
+                "Connecting providers — your prompt will run as soon as one is ready.",
+            );
+        }
+        self.queued_prompts.push_back(text);
+        self.dispatch_next(agent, &tx);
+    }
 
+    pub(crate) fn dispatch_next(
+        &mut self,
+        agent: &Arc<Mutex<Agent>>,
+        tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    ) {
+        if self.busy || self.providers_connecting {
+            return;
+        }
+        let Some(text) = self.queued_prompts.pop_front() else {
+            return;
+        };
+        self.record_user_prompt(&text);
+        self.cancellation_requested = false;
         self.spinner_start = Instant::now();
         self.busy = true;
         if self.mcp_connecting {
             self.pending_mcp_prompt = Some(text);
             return;
         }
-        self.run_prompt(text, agent, tx);
+        self.run_prompt(text, agent, tx.clone());
     }
 
     pub(crate) fn run_prompt(
-        &self,
+        &mut self,
         text: String,
         agent: &Arc<Mutex<Agent>>,
         tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
     ) {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        self.stop_prompt = Some(stop);
         let agent = agent.clone();
         tokio::spawn(async move {
             let mut agent = agent.lock().await;
             host::load_skills(&mut agent);
             crate::harness::sync_prewalk_model(&mut agent);
-            let result = agent.prompt(&text).await;
+            // rx4 resets its token when the prompt starts. A stop received
+            // while waiting for the mutex must prevent that start entirely.
+            if stopped.try_recv().is_ok() {
+                let _ = tx.send(AppEvent::Idle);
+                return;
+            }
+            let cancellation = agent.cancellation_handle();
+            let result = {
+                let prompt = agent.prompt(&text);
+                tokio::pin!(prompt);
+                tokio::select! {
+                    biased;
+                    result = &mut prompt => result,
+                    _ = stopped => {
+                        cancellation.cancel();
+                        prompt.await
+                    }
+                }
+            };
             crate::harness::sync_prewalk_model(&mut agent);
+            drop(agent);
             if let Err(error) = result {
                 if !matches!(error, AgentError::Cancelled) {
                     let _ = tx.send(AppEvent::PromptFailed { prompt: text });
@@ -1679,20 +1744,51 @@ impl App {
         });
     }
 
-    fn queue_prompt(&mut self, text: String) {
-        if self.queued_prompts.is_empty() {
-            push_system_message(
-                self,
-                "Connecting providers — your prompt will run as soon as one is ready.",
-            );
+    pub(crate) fn steer_prompt(&mut self) {
+        let text = self.expanded_input().trim().to_string();
+        if !self.busy
+            || self.pending_mcp_prompt.is_some()
+            || self.cancellation_requested
+            || text.is_empty()
+        {
+            return;
         }
-        self.queued_prompts.push(text);
+        let Some(steering) = &self.steering else {
+            return;
+        };
+        let message = Message::user(&text);
+        steering.session.write().append_message(&message);
+        steering.messages.write().push(message);
+        self.record_user_prompt(&text);
+        self.clear_input();
+        self.dismiss_suggestions();
     }
 
-    #[allow(dead_code)]
+    pub(crate) fn take_back_prompt(&mut self) -> bool {
+        if !self.input.is_empty() {
+            return false;
+        }
+        let Some(text) = self.queued_prompts.pop_back() else {
+            return false;
+        };
+        self.input = text;
+        self.cursor_to_end();
+        self.history_index = None;
+        true
+    }
+
+    pub(crate) fn clear_queue(&mut self) {
+        if !self.queued_prompts.is_empty() {
+            self.queued_prompts.clear();
+            push_system_message(self, "Cleared queued prompts.");
+        }
+    }
+
     fn record_user_prompt(&mut self, text: &str) {
         self.input_history.insert(0, text.to_string());
-        save_history(&self.input_history);
+        if self.prefs_enabled {
+            save_history(&self.input_history);
+        }
         self.history_index = None;
         self.messages.push(ChatMessage {
             role: "user".to_string(),
@@ -1735,6 +1831,7 @@ impl App {
                 });
             }
             AppEvent::PromptFailed { prompt } => {
+                self.clear_queue();
                 if self.input.is_empty() {
                     self.input = prompt;
                     self.cursor_to_end();
@@ -1796,6 +1893,7 @@ impl App {
                 }
             }
             AppEvent::Idle => {
+                self.stop_prompt = None;
                 self.busy = false;
                 self.active_plan.clear();
                 #[cfg(feature = "pi-compat")]
@@ -1818,10 +1916,13 @@ impl App {
             AppEvent::ProvidersReady(configured) => {
                 self.providers_connecting = false;
                 self.providers = configured.into_iter().map(|(p, _)| p).collect();
-                if self.agent.is_none() {
+                if self.agent.is_none() || self.providers.is_empty() {
                     let queued = std::mem::take(&mut self.queued_prompts);
-                    if self.input.is_empty() && !queued.is_empty() {
-                        self.input = queued.join("\n");
+                    if !queued.is_empty() {
+                        if !self.input.is_empty() {
+                            self.input.push('\n');
+                        }
+                        self.input.push_str(&Vec::from(queued).join("\n"));
                         self.cursor_to_end();
                     }
                 }
@@ -2154,6 +2255,7 @@ impl App {
             | Rx4Event::GateResult(_)
             | Rx4Event::MemoryRecalled { .. } => {}
             Rx4Event::AgentEnd => {
+                close_streaming_assistant(&mut self.messages);
                 if let Some(msg) = self.messages.last_mut() {
                     msg.is_streaming = false;
                 }
@@ -2180,7 +2282,7 @@ impl App {
                     tool_call_id: String::new(),
                     is_streaming: false,
                 });
-                self.busy = false;
+                self.clear_queue();
                 self.active_plan.clear();
             }
             Rx4Event::SelfHealing {
@@ -3999,7 +4101,7 @@ mod tests {
     fn cancelling_active_turn_denies_prompt_and_stops_streaming() {
         let mut app = App::new();
         let agent = rx4::agent::Agent::new();
-        app.cancellation = Some(agent.cancellation_handle());
+        app.steering = Some(super::Steering::new(&agent));
         app.busy = true;
         app.permission_prompt = true;
         let (tx, rx) = std::sync::mpsc::sync_channel(1);

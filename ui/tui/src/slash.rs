@@ -290,6 +290,29 @@ pub(crate) fn handle_slash_command(
 
     match command {
         "/quit" | "/exit" => {}
+        "/queue" => match arg.trim() {
+            "" | "list" if !app.queued_prompts.is_empty() => {
+                let rows = app
+                    .queued_prompts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| format!("{}. {text}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                push_system_message(
+                    app,
+                    format!("Queued follow-ups:\n{rows}\n/queue undo · /queue clear"),
+                );
+            }
+            "" | "list" | "undo" | "clear" if app.queued_prompts.is_empty() => {
+                push_system_message(app, "Queue is empty.");
+            }
+            "undo" => {
+                app.take_back_prompt();
+            }
+            "clear" => app.clear_queue(),
+            _ => push_system_message(app, "Usage: /queue [list|undo|clear]"),
+        },
         "/clear" => {
             if let Some(a) = &app.agent {
                 if let Ok(agent) = a.try_lock() {
@@ -347,10 +370,12 @@ pub(crate) fn handle_slash_command(
                     /clear — reset conversation\n\
                     /cost — show cost\n\
                     /usage — local usage stats\n\
+                    /queue [list|undo|clear] — manage follow-ups\n\
                     /commands [name] — command help\n\
                     /help — this message\n\
                     /quit (/exit) — exit\n\n\
                     Keys: ↑/↓ select suggestion, Tab insert, Enter apply · \
+                    while busy: Enter queue, Alt+Enter steer, ↑ take back last, Esc stop and clear queue · \
                     Esc/Ctrl+C interrupt · Ctrl+L clear · Shift+Enter newline \
                     · Alt+Shift+←/→ scope · Shift+Tab effort · Ctrl+B header",
                     scope_usage().replacen("Usage: ", "", 1)
