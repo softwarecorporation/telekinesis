@@ -26,6 +26,10 @@ assert new['params'] == dict(cwd=os.getcwd(), mcpServers=[])
 send(id=new['id'], result=dict(sessionId='s'))
 turn = read()
 assert turn['method'] == 'session/prompt' and turn['params']['sessionId'] == 's'
+if mode in ('-v', '--version'):
+    assert turn['params']['prompt'] == [dict(type='text', text=mode)]
+    send(id=turn['id'], result=dict(stopReason='end_turn'))
+    sys.exit()
 if mode == 'legacy':
     assert turn['params']['prompt'] == 'hello world'
     send(id=turn['id'], result=dict(content='legacy answer'))
@@ -37,10 +41,17 @@ if mode == 'partial':
 if mode == 'error':
     send(id=turn['id'], error=dict(code=-32000, message='test failure'))
     sys.exit()
-if mode == 'cancel':
+if mode in ('cancel', 'stubborn'):
+    # The inherited stderr pipe keeps output() waiting if the tool survives.
+    if os.fork() == 0:
+        time.sleep(2)
+        print('tool survived', file=sys.stderr, flush=True)
+        os._exit(0)
     os.kill(os.getppid(), signal.SIGINT)
     assert read() == dict(jsonrpc='2.0', method='session/cancel', params=dict(sessionId='s'))
-    print('received cancel', file=sys.stderr)
+    print('received cancel', file=sys.stderr, flush=True)
+    if mode == 'stubborn':
+        time.sleep(5)
     sys.exit()
 def chunk(text, sid='s', kind='agent_message_chunk'):
     update = dict(sessionUpdate=kind, content=dict(type='text', text=text))
@@ -63,7 +74,11 @@ fn client(mode: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
     command.args([
         "acp-client",
-        "hello world",
+        if mode.starts_with('-') {
+            mode
+        } else {
+            "hello world"
+        },
         "--",
         "python3",
         "-c",
@@ -131,11 +146,21 @@ fn reports_rpc_failure_on_stderr() {
 }
 
 #[test]
-fn interrupt_notifies_agent_and_exits_unsuccessfully() {
-    let output = run("cancel");
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("received cancel"),
-        "{output:?}"
-    );
+fn interrupt_notifies_agent_and_stops_tools_even_if_agent_exits_first() {
+    for mode in ["cancel", "stubborn"] {
+        let output = run(mode);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains("received cancel"), "{mode}: {output:?}");
+        assert!(!stderr.contains("tool survived"), "{mode}: {output:?}");
+    }
+}
+
+#[test]
+fn version_flags_are_literal_prompts_after_acp_client() {
+    for flag in ["-v", "--version"] {
+        let output = run(flag);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
 }
