@@ -3431,7 +3431,7 @@ mod tests {
 
     #[test]
     fn pasted_arguments_cannot_be_replaced_by_stale_slash_choices() {
-        for (prefix, suffix) in [("/res", "ume 2"), ("/queue", " clear")] {
+        for (prefix, suffix) in [("/re", "sume 2"), ("/queue", " clear")] {
             let mut app = App::new();
             app.input = prefix.into();
             app.cursor_to_end();
