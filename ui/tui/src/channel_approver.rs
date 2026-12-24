@@ -62,6 +62,10 @@ impl Authorizer for ApprovalAuthorizer {
         true
     }
 
+    fn supports_progressive_mcp(&self) -> bool {
+        true
+    }
+
     fn authorize(
         &self,
         policy: &Policy,
