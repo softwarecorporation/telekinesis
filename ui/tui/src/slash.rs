@@ -282,11 +282,15 @@ fn file_history(agent: &Mutex<Agent>, command: &str, arg: &str) -> String {
     let preview = command == "/changes";
     let redo = command == "/restore" || (preview && args.next_if_eq(&"restore").is_some());
     let count = args.next().unwrap_or("1").parse::<usize>();
-    let Ok(n @ 1..) = count else { return "Expected a positive number of file-changing turns.".into() };
+    let Ok(n @ 1..) = count else {
+        return "Expected a positive number of file-changing turns.".into();
+    };
     if args.next().is_some() {
         return "Usage: /changes [restore] [count], /undo [count] or /restore [count]".into();
     }
-    let Ok(mut agent) = agent.try_lock() else { return "Wait for the current turn to finish.".into() };
+    let Ok(mut agent) = agent.try_lock() else {
+        return "Wait for the current turn to finish.".into();
+    };
     let (undoable, redoable) = agent.file_checkpoint_counts();
     if n > if redo { redoable } else { undoable } {
         return format!("Eligible file turns: {undoable} to undo, {redoable} to restore. Only this session’s built-in edits in Git worktrees are tracked.");
@@ -299,7 +303,11 @@ fn file_history(agent: &Mutex<Agent>, command: &str, arg: &str) -> String {
     };
     match result {
         Ok(paths) => {
-            let files = paths.iter().map(|path| format!("{path:?}")).collect::<Vec<_>>().join("\n");
+            let files = paths
+                .iter()
+                .map(|path| format!("{path:?}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             format!("{action} {n} file-changing turn(s):\n{files}")
         }
         Err(error) => format!("File history: {error}"),
@@ -654,7 +662,8 @@ pub(crate) fn handle_slash_command(
                                 return;
                             }
                         }
-                        if let Err(error) = crate::tui::restore_agent_session(&mut agent, &session) {
+                        if let Err(error) = crate::tui::restore_agent_session(&mut agent, &session)
+                        {
                             push_system_message(app, format!("Cannot resume session: {error}"));
                             return;
                         }
@@ -1029,7 +1038,10 @@ mod tests {
         ] {
             let files = session_files();
             let index = files.iter().position(|file| *file == path).unwrap() + 1;
-            agent.try_lock().unwrap().append_message(rx4::provider::Message::user("previous session"));
+            agent
+                .try_lock()
+                .unwrap()
+                .append_message(rx4::provider::Message::user("previous session"));
             handle_slash_command(&mut app, &format!("/resume {index}"), &agent, &tx);
             let locked = agent.try_lock().unwrap();
             assert_eq!(locked.message_count(), 0);

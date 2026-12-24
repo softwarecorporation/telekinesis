@@ -251,7 +251,10 @@ pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
 }
 
 #[cfg(feature = "pi-compat")]
-pub(crate) fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow::Result<()> {
+pub(crate) fn restore_agent_session(
+    agent: &mut rx4::Agent,
+    session: &PiSession,
+) -> anyhow::Result<()> {
     use rx4::provider::Message;
 
     let mut messages: Vec<Message> = Vec::new();
