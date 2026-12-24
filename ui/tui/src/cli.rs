@@ -266,6 +266,31 @@ pub fn print_help() {
     println!("  Home/End     Jump to top/bottom of chat");
 }
 
+// A usage error can occur before the parser reaches --json.
+fn requests_exec_json(args: &[String]) -> bool {
+    if args.first().is_some_and(|arg| arg == "acp") {
+        return false;
+    }
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => break,
+            "--json" => return true,
+            "--effort"
+            | "--thinking"
+            | "--model"
+            | "--provider"
+            | "--cwd"
+            | "--smol-model"
+            | "--investigate-model" => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args
@@ -297,7 +322,11 @@ pub fn run() -> anyhow::Result<()> {
         }) => run_tui(continue_session, approval_bypass),
         Err(message) => {
             eprintln!("error: {message}");
-            print_help();
+            if requests_exec_json(&args[1..]) {
+                crate::exec::print_json_failure(&message, None);
+            } else {
+                print_help();
+            }
             std::process::exit(2);
         }
     }
