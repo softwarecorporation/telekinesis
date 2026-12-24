@@ -998,9 +998,7 @@ impl App {
         } else {
             self.insert_at_cursor(&pasted);
         }
-        self.refresh_slash_suggestions();
-        self.file_suggestions.clear();
-        self.pending_file_query = None;
+        self.dismiss_suggestions();
     }
 
     pub(crate) fn insert_newline(&mut self) {
@@ -3432,6 +3430,17 @@ mod tests {
         app.choose_file();
         assert_eq!(app.input, "review @src/markdown.rs ");
         assert!(app.file_suggestions.is_empty());
+    }
+
+    #[test]
+    fn pasted_prefix_does_not_select_a_command() {
+        for prefix in ["/q", "/res", "/que"] {
+            let mut app = App::new();
+            app.paste(prefix);
+            assert!(app.slash_suggestions.is_empty());
+            app.choose_slash_command();
+            assert_eq!(app.input, prefix);
+        }
     }
 
     #[test]
