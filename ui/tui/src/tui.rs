@@ -521,7 +521,7 @@ fn run_tui_with_prompt(
     let (approver, approval_rx) = ChannelApprover::pair();
     let approval_mode = approver.mode();
     let start_in_bypass = approval_bypass.unwrap_or_else(|| {
-        crate::channel_approver::bypass_requested(std::env::var("TK_TOOL_APPROVAL").ok().as_deref())
+        crate::channel_approver::bypass_from_env(std::env::var("TK_TOOL_APPROVAL"))
     });
     agent.set_authorizer(approver.authorizer());
     subagent_manager

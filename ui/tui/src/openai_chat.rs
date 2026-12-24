@@ -202,6 +202,28 @@ pub(crate) fn stream_idle_timeout() -> Duration {
     })
 }
 
+/// Decode only whole SSE blocks: a network chunk can split a UTF-8 character.
+/// Stop as soon as the protocol-specific handler reports a terminal event.
+pub(crate) fn feed_sse(
+    buffer: &mut Vec<u8>,
+    chunk: &[u8],
+    mut handle: impl FnMut(&str) -> Result<bool, ProviderError>,
+) -> Result<bool, ProviderError> {
+    for part in chunk.split_inclusive(|&byte| byte == b'\n') {
+        buffer.extend_from_slice(part);
+        if buffer.ends_with(b"\n\n") || buffer.ends_with(b"\n\r\n") {
+            let block = std::str::from_utf8(buffer)
+                .map_err(|error| ProviderError::Stream(format!("invalid SSE UTF-8: {error}")))?;
+            let terminal = handle(block)?;
+            buffer.clear();
+            if terminal {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Drain a chat-completions SSE byte stream into provider events,
 /// aborting when no byte arrives within `idle_timeout`.
 async fn pump_chat_sse<S, T, E>(
@@ -213,57 +235,42 @@ async fn pump_chat_sse<S, T, E>(
     T: AsRef<[u8]>,
     E: std::fmt::Display,
 {
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
     let mut state = ChatStreamState::default();
-    let mut failed: Option<ProviderError> = None;
     loop {
         let next = match tokio::time::timeout(idle_timeout, byte_stream.next()).await {
             Ok(next) => next,
             Err(_) => {
-                failed = Some(ProviderError::Stream(format!(
+                let _ = tx.send(Err(ProviderError::Stream(format!(
                     "chat stream idle for {}s; connection presumed dead",
                     idle_timeout.as_secs()
-                )));
-                break;
+                ))));
+                return;
             }
         };
-        let chunk = match next {
-            Some(chunk) => chunk,
-            None => break,
-        };
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(error) => {
-                failed = Some(ProviderError::Stream(format!(
+        let chunk = match &next {
+            Some(Ok(chunk)) => chunk.as_ref(),
+            None => b"\n\n",
+            Some(Err(error)) => {
+                let _ = tx.send(Err(ProviderError::Stream(format!(
                     "chat stream read failed: {error}"
-                )));
-                break;
+                ))));
+                return;
             }
         };
-        buffer.push_str(&String::from_utf8_lossy(chunk.as_ref()));
-        while let Some(position) = buffer.find("\n\n") {
-            let block = buffer[..position].to_string();
-            buffer = buffer[position + 2..].to_string();
-            if let Err(error) = handle_chat_sse_block(&block, &tx, &mut state) {
-                failed = Some(error);
-                break;
+        match feed_sse(&mut buffer, chunk, |block| {
+            handle_chat_sse_block(block, &tx, &mut state)
+        }) {
+            Ok(true) => return,
+            Ok(false) if next.is_none() => {
+                state.finish(&tx);
+                return;
             }
-        }
-        if failed.is_some() {
-            break;
-        }
-    }
-    if failed.is_none() && !buffer.trim().is_empty() {
-        failed = handle_chat_sse_block(&buffer, &tx, &mut state).err();
-    }
-    if let Some(error) = failed {
-        let _ = tx.send(Err(error));
-    } else {
-        for call in state.calls.into_values() {
-            let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
-        }
-        if !state.terminated {
-            let _ = tx.send(Ok(StreamEvent::Done));
+            Ok(false) => {}
+            Err(error) => {
+                let _ = tx.send(Err(error));
+                return;
+            }
         }
     }
 }
@@ -335,7 +342,18 @@ pub(crate) fn chat_request_body(
 #[derive(Default)]
 struct ChatStreamState {
     calls: BTreeMap<usize, ToolCall>,
-    terminated: bool,
+}
+
+impl ChatStreamState {
+    fn finish(
+        &mut self,
+        tx: &tokio::sync::mpsc::UnboundedSender<Result<StreamEvent, ProviderError>>,
+    ) {
+        for call in std::mem::take(&mut self.calls).into_values() {
+            let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
+        }
+        let _ = tx.send(Ok(StreamEvent::Done));
+    }
 }
 
 /// OpenAI-compatible chat SSE events, mirroring rx4's `parse_sse_events`
@@ -346,15 +364,20 @@ fn handle_chat_sse_block(
     block: &str,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<StreamEvent, ProviderError>>,
     state: &mut ChatStreamState,
-) -> Result<(), ProviderError> {
+) -> Result<bool, ProviderError> {
     let data = block
         .lines()
         .filter_map(|line| line.strip_prefix("data:"))
         .map(str::trim)
         .collect::<Vec<_>>()
         .join("\n");
-    if data.is_empty() || data == "[DONE]" {
-        return Ok(());
+    // A usage-only trailer may follow finish_reason, before [DONE] or EOF.
+    if data == "[DONE]" {
+        state.finish(tx);
+        return Ok(true);
+    }
+    if data.is_empty() {
+        return Ok(false);
     }
     let event: Value = serde_json::from_str(&data)
         .map_err(|error| ProviderError::Api(format!("invalid chat SSE event: {error}")))?;
@@ -388,17 +411,7 @@ fn handle_chat_sse_block(
             }
         }
     }
-    let finish = event["choices"][0]
-        .get("finish_reason")
-        .and_then(Value::as_str);
-    if !state.terminated && matches!(finish, Some("stop" | "tool_calls")) {
-        for call in state.calls.split_off(&0).into_values() {
-            let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
-        }
-        state.terminated = true;
-        let _ = tx.send(Ok(StreamEvent::Done));
-    }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn parse_token_usage(value: &Value) -> Option<TokenUsage> {
@@ -546,7 +559,29 @@ mod tests {
         assert_eq!(tool_calls[0].name, "read");
         assert_eq!(tool_calls[0].arguments, "{}");
         assert_eq!(dones, 1);
-        assert!(state.terminated);
+    }
+
+    #[tokio::test]
+    async fn usage_trailer_precedes_done_with_or_without_sentinel() {
+        for end in ["data: [DONE]\n\n", ""] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let chunks = [
+                "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10}}\n\n",
+                end,
+            ];
+            pump_chat_sse(
+                stream::iter(chunks.map(Ok::<_, std::io::Error>)),
+                tx,
+                Duration::from_secs(1),
+            )
+            .await;
+            assert!(
+                matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(u)) if u.input_tokens == 10)
+            );
+            assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]
@@ -574,6 +609,5 @@ mod tests {
         assert_eq!(call.name, "ls");
         assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
         assert!(rx.try_recv().is_err());
-        assert!(state.terminated);
     }
 }

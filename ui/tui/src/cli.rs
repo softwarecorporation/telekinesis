@@ -308,6 +308,24 @@ fn requests_exec_json(args: &[String]) -> bool {
     false
 }
 
+fn needs_interactive_host(
+    exec: &ExecArgs,
+    cloud_configured: bool,
+    tool: Result<String, std::env::VarError>,
+    plan: Result<String, std::env::VarError>,
+) -> bool {
+    // Help and explicit JSON output aren't presentation choices for the model.
+    !exec.help
+        && !exec.json
+        && (cloud_configured
+            || exec.no_yolo
+            || !crate::channel_approver::bypass_from_env(tool)
+            || !matches!(
+                plan.as_deref(),
+                Err(std::env::VarError::NotPresent) | Ok("off" | "disabled" | "bypass")
+            ))
+}
+
 pub fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -322,7 +340,18 @@ pub fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Ok(Command::Exec(exec) | Command::Headless(exec)) => run_exec(exec),
-        Ok(Command::Auto(exec)) => crate::auto::run_auto(exec),
+        Ok(Command::Auto(exec))
+            if needs_interactive_host(
+                &exec,
+                crate::exec::cloud_target().is_some(),
+                std::env::var("TK_TOOL_APPROVAL"),
+                std::env::var("TK_PLAN_APPROVAL"),
+            ) =>
+        {
+            crate::tui::run_tui_prompt(exec)
+        }
+        Ok(Command::Auto(exec)) => crate::models::EXEC_LISTING
+            .sync_scope(Default::default(), || crate::auto::run_auto(exec)),
         #[cfg(feature = "acp")]
         Ok(Command::Acp(acp)) => run_acp(acp),
         #[cfg(feature = "acp")]
@@ -543,6 +572,64 @@ mod tests {
         ] {
             assert!(parse_command(&args(&flags), true).is_err());
         }
+    }
+
+    #[test]
+    fn cloud_configuration_prevents_automatic_presentation_but_not_explicit_exec() {
+        use std::env::VarError::NotPresent;
+        let exec = parse_implicit_args(&["hello".into()]).unwrap();
+        assert!(needs_interactive_host(
+            &exec,
+            true,
+            Err(NotPresent),
+            Err(NotPresent)
+        ));
+        assert!(matches!(
+            parse_command(&args(&["exec", "hello"]), true),
+            Ok(Command::Exec(_))
+        ));
+    }
+
+    #[test]
+    fn approval_gates_precede_automatic_presentation() {
+        use std::env::VarError::{NotPresent, NotUnicode};
+        let mut exec = parse_implicit_args(&["hello".into()]).unwrap();
+        assert!(!needs_interactive_host(
+            &exec,
+            false,
+            Err(NotPresent),
+            Err(NotPresent)
+        ));
+        for plan in ["off", "disabled", "bypass"] {
+            assert!(!needs_interactive_host(
+                &exec,
+                false,
+                Ok(" BYPASS ".into()),
+                Ok(plan.into())
+            ));
+        }
+        for value in [
+            Ok("ask".into()),
+            Ok("on".into()),
+            Ok("".into()),
+            Ok("invalid".into()),
+            Err(NotUnicode(Default::default())),
+        ] {
+            assert!(needs_interactive_host(
+                &exec,
+                false,
+                value.clone(),
+                Err(NotPresent)
+            ));
+            assert!(needs_interactive_host(&exec, false, Err(NotPresent), value));
+        }
+        exec.no_yolo = true;
+        assert!(needs_interactive_host(
+            &exec,
+            false,
+            Ok("bypass".into()),
+            Err(NotPresent)
+        ));
     }
 
     #[test]
