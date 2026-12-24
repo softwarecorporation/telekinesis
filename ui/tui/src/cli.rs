@@ -40,6 +40,7 @@ pub fn parse_implicit_args(args: &[String]) -> Result<ExecArgs, String> {
 fn parse_run_args(args: &[String], join_prompt: bool) -> Result<ExecArgs, String> {
     let mut parsed = ExecArgs::default();
     let mut prompt_words = Vec::new();
+    let mut stdin_requested = false;
     let mut parse_flags = true;
     let mut index = 0;
     while index < args.len() {
@@ -107,8 +108,10 @@ fn parse_run_args(args: &[String], join_prompt: bool) -> Result<ExecArgs, String
                 }
                 parsed.investigate_model = Some(model.clone());
             }
-            "-" => prompt_words.clear(),
-            _ if is_continue_arg(arg) => {}
+            "-" => stdin_requested = true,
+            _ if is_continue_arg(arg) => {
+                return Err("Use tk -c in a terminal without a prompt to resume a session".into());
+            }
             _ if arg.starts_with("--") => return Err(format!("Unknown option: {arg}")),
             _ => prompt_words.push(arg),
         }
@@ -118,6 +121,11 @@ fn parse_run_args(args: &[String], join_prompt: bool) -> Result<ExecArgs, String
         index += 1;
     }
     if !prompt_words.is_empty() {
+        if stdin_requested {
+            return Err(
+                "Use - alone for stdin, or -- before a prompt containing a literal -".into(),
+            );
+        }
         parsed.prompt = Some(prompt_words.join(" "));
     }
     Ok(parsed)
@@ -426,14 +434,21 @@ mod tests {
                 .as_deref(),
             Some("hello")
         );
-        assert!(parse_implicit_args(&["-c".into()])
-            .unwrap()
-            .prompt
-            .is_none());
-        assert!(parse_implicit_args(&["--continue".into()])
-            .unwrap()
-            .prompt
-            .is_none());
+    }
+
+    #[test]
+    fn never_discard_prompt_words_or_resume_intent() {
+        for tty in [true, false] {
+            for input in [
+                vec!["do", "not", "-", "delete", "files"],
+                vec!["exec", "-", "delete files"],
+                vec!["-c", "finish", "it"],
+                vec!["exec", "--continue", "finish"],
+            ] {
+                assert!(parse_command(&args(&input), tty).is_err());
+            }
+        }
+        assert!(parse_command(&args(&["-c"]), false).is_err());
     }
 
     #[test]
