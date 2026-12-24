@@ -24,6 +24,17 @@ new = read()
 assert new['method'] == 'session/new'
 assert new['params'] == dict(cwd=os.getcwd(), mcpServers=[])
 send(id=new['id'], result=dict(sessionId='s'))
+if mode == 'stalled-prompt':
+    # Interrupt after the first byte, leaving the pipe full until cleanup starts.
+    first = sys.stdin.read(1)
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(0.1)
+    turn = json.loads(first + input())
+    assert turn['method'] == 'session/prompt'
+    assert turn['params']['prompt'] == [dict(type='text', text='x' * (120 * 1024))]
+    assert read() == dict(jsonrpc='2.0', method='session/cancel', params=dict(sessionId='s'))
+    print('cancel after prompt', file=sys.stderr, flush=True)
+    sys.exit()
 turn = read()
 assert turn['method'] == 'session/prompt' and turn['params']['sessionId'] == 's'
 if mode in ('-v', '--version'):
@@ -80,10 +91,14 @@ send(id=turn['id'], result=dict(stopReason='end_turn', content='do not repeat'))
 
 fn client(mode: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
+    let large_prompt;
     command.args([
         "acp-client",
         if mode.starts_with('-') {
             mode
+        } else if mode == "stalled-prompt" {
+            large_prompt = "x".repeat(120 * 1024);
+            &large_prompt
         } else {
             "hello world"
         },
@@ -162,6 +177,15 @@ fn interrupt_notifies_agent_and_stops_tools_even_if_agent_exits_first() {
         assert!(stderr.contains("received cancel"), "{mode}: {output:?}");
         assert!(!stderr.contains("tool survived"), "{mode}: {output:?}");
     }
+}
+
+#[test]
+fn interrupt_while_agent_stalls_finishes_prompt_before_cancel() {
+    let output = run("stalled-prompt");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("cancel after prompt"), "{output:?}");
+    assert!(stderr.contains("ACP turn cancelled"), "{output:?}");
 }
 
 #[test]

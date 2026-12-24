@@ -1,5 +1,5 @@
 //! A single ACP v1 turn over a user-selected subprocess's stdio.
-use std::{process::Stdio, time::Duration};
+use std::{io::Cursor, process::Stdio, time::Duration};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -13,6 +13,7 @@ const PROMPT_ID: u32 = 3;
 
 struct Client {
     input: ChildStdin,
+    pending: Cursor<Vec<u8>>,
     output: Lines<BufReader<ChildStdout>>,
     stdout: tokio::io::Stdout,
     session: Option<String>,
@@ -27,9 +28,14 @@ impl Client {
     }
 
     async fn send(&mut self, message: Value) -> Result<()> {
+        // SIGINT drops the turn future. Resume its frame at the saved offset
+        // before writing session/cancel, under the same cancellation timeout.
+        self.input.write_all_buf(&mut self.pending).await?;
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(b'\n');
-        self.input.write_all(&bytes).await?;
+        self.pending = Cursor::new(bytes);
+        self.input.write_all_buf(&mut self.pending).await?;
+        self.pending = Cursor::default();
         Ok(())
     }
 
@@ -173,6 +179,7 @@ async fn run_turn(program: &str, args: &[String], prompt: &str) -> Result<()> {
         .context("missing ACP process group")?;
     let mut client = Client {
         input: child.stdin.take().context("missing agent stdin")?,
+        pending: Cursor::default(),
         output: BufReader::new(child.stdout.take().context("missing agent stdout")?).lines(),
         stdout: tokio::io::stdout(),
         session: None,
