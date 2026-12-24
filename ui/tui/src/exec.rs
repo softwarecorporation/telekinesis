@@ -89,12 +89,16 @@ pub fn is_transient_provider_error(message: &str) -> bool {
         || lower.contains("http 429")
 }
 
+pub(crate) fn print_json_failure(message: &str, usage: Option<serde_json::Value>) {
+    println!(
+        "{}",
+        serde_json::json!({ "ok": false, "text": "", "error": message, "usage": usage })
+    );
+}
+
 fn exec_failure(json: bool, message: &str, usage: Option<serde_json::Value>) -> ! {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({ "ok": false, "text": "", "error": message, "usage": usage })
-        );
+        print_json_failure(message, usage);
     }
     eprintln!("error: {message}");
     std::process::exit(1);
@@ -115,7 +119,12 @@ fn stdin_has_input() -> std::io::Result<bool> {
 }
 
 pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
-    run(parsed, None)
+    let json = parsed.json;
+    run(parsed, None).inspect_err(|error| {
+        if json {
+            print_json_failure(&error.to_string(), None);
+        }
+    })
 }
 
 pub(crate) fn run_short(
