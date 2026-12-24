@@ -1,22 +1,31 @@
 //! A single ACP v1 turn over a user-selected subprocess's stdio.
-use std::{io::Write, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{ChildStdin, ChildStdout, Command},
-    time::timeout,
+    time::{timeout, timeout_at, Instant},
 };
+
+const PROMPT_ID: u32 = 3;
 
 struct Client {
     input: ChildStdin,
     output: Lines<BufReader<ChildStdout>>,
+    stdout: tokio::io::Stdout,
     session: Option<String>,
     streamed: bool,
 }
 
 impl Client {
+    async fn print(&mut self, text: &str) -> Result<()> {
+        self.stdout.write_all(text.as_bytes()).await?;
+        self.stdout.flush().await?;
+        Ok(())
+    }
+
     async fn send(&mut self, message: Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(b'\n');
@@ -27,6 +36,10 @@ impl Client {
     async fn call(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
         self.send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
             .await?;
+        self.response(id, method, true).await
+    }
+
+    async fn response(&mut self, id: u32, method: &str, stream: bool) -> Result<Value> {
         loop {
             let line = self
                 .output
@@ -43,7 +56,8 @@ impl Client {
                         json!({"jsonrpc":"2.0", "id":request_id, "error":{"code":-32601,"message":"Method not found"}})
                     };
                     self.send(reply).await?;
-                } else if name == "session/update"
+                } else if stream
+                    && name == "session/update"
                     && self.session.is_some()
                     && msg["params"]["sessionId"].as_str() == self.session.as_deref()
                 {
@@ -54,9 +68,7 @@ impl Client {
                         let text = update["content"]["text"]
                             .as_str()
                             .context("missing ACP chunk text")?;
-                        let mut out = std::io::stdout().lock();
-                        out.write_all(text.as_bytes())?;
-                        out.flush()?;
+                        self.print(text).await?;
                         self.streamed |= !text.is_empty();
                     }
                 }
@@ -109,7 +121,7 @@ impl Client {
         };
         let result = self
             .call(
-                3,
+                PROMPT_ID,
                 "session/prompt",
                 json!({"sessionId":sid, "prompt":content}),
             )
@@ -124,15 +136,25 @@ impl Client {
         }
         if legacy && !self.streamed {
             if let Some(text) = result["content"].as_str() {
-                std::io::stdout().write_all(text.as_bytes())?;
+                self.print(text).await?;
             }
         }
         Ok(())
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-pub(crate) async fn run(program: &str, args: &[String], prompt: &str) -> Result<()> {
+pub(crate) fn run(program: &str, args: &[String], prompt: &str) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run_turn(program, args, prompt));
+    // Tokio writes stdout on a blocking worker. The one-shot CLI must not join
+    // that worker on cancellation if the pipe reader has stopped consuming.
+    runtime.shutdown_background();
+    result
+}
+
+async fn run_turn(program: &str, args: &[String], prompt: &str) -> Result<()> {
     let mut command = Command::new(program);
     // Let tk receive terminal SIGINT first so the agent can read session/cancel.
     #[cfg(unix)]
@@ -152,21 +174,32 @@ pub(crate) async fn run(program: &str, args: &[String], prompt: &str) -> Result<
     let mut client = Client {
         input: child.stdin.take().context("missing agent stdin")?,
         output: BufReader::new(child.stdout.take().context("missing agent stdout")?).lines(),
+        stdout: tokio::io::stdout(),
         session: None,
         streamed: false,
     };
+    let mut cancelling = false;
     let result = tokio::select! {
         result = client.turn(prompt) => result,
         signal = tokio::signal::ctrl_c() => {
             if let Some(sid) = &client.session {
                 let cancel = json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":sid}});
-                let _ = timeout(Duration::from_secs(1), client.send(cancel)).await;
+                cancelling = matches!(timeout(Duration::from_secs(1), client.send(cancel)).await, Ok(Ok(())));
             }
             signal.context("cannot listen for Ctrl+C").and(Err(anyhow::anyhow!("ACP turn cancelled")))
         }
     };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    if cancelling {
+        // Keep the protocol live for tool cleanup, discarding late output.
+        let _ = timeout_at(
+            deadline,
+            client.response(PROMPT_ID, "session/prompt", false),
+        )
+        .await;
+    }
     drop(client.input);
-    let exit = timeout(Duration::from_secs(1), child.wait()).await;
+    let exit = timeout_at(deadline, child.wait()).await;
     // A cancelled agent can exit on EOF without stopping its tools.
     #[cfg(unix)]
     if result.is_err() || !matches!(&exit, Ok(Ok(status)) if status.success()) {
