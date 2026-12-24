@@ -312,6 +312,7 @@ impl ExtensionRuntime {
 
     /// Wait for async shutdown handlers, then always kill and reap the runtime.
     pub fn shutdown(&self) -> Result<()> {
+        *self.bridge.ui.lock() = None;
         let result = self
             .bridge
             .request(json!({"op":"event", "event":{"type":"session_shutdown"},
@@ -593,6 +594,35 @@ mod tests {
         }));
         agent.set_approver(Arc::new(rx4::permissions::AlwaysAllow));
         (agent, seen)
+    }
+
+    #[test]
+    #[ignore = "requires explicit TK_PI_TEST_BUN; no TypeBox or install needed"]
+    fn bun_shutdown_disables_dialogs_after_interactive_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shutdown.ts");
+        std::fs::write(
+            &path,
+            r#"export default pi => {
+              pi.registerCommand('check', {handler: async (_, ctx) => {
+                if (!ctx.hasUI) throw Error('missing interactive UI');
+              }});
+              pi.on('session_shutdown', async (_, ctx) => {
+                if (ctx.hasUI) await ctx.ui.confirm('Exit', 'Continue?');
+              });
+            }"#,
+        )
+        .unwrap();
+        let mut agent = Agent::new();
+        let config = RuntimeConfig {
+            bun: std::env::var_os("TK_PI_TEST_BUN").unwrap().into(),
+            typebox_module: None,
+            request_timeout: Duration::from_secs(2),
+        };
+        let runtime = install(&mut agent, &[path], config).unwrap();
+        let _ui = runtime.enable_ui();
+        runtime.invoke_command(&agent, "check", "").unwrap();
+        runtime.shutdown().unwrap();
     }
 
     #[test]
