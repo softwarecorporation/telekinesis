@@ -127,7 +127,13 @@ The 15-second limit applies to classification, not the task. Routing tokens are
 currently excluded from role usage totals, so those totals do not include all
 provider usage. Semantic routing accuracy has not been measured.
 
-Plain `tk` opens the TUI without classification. Explicit `tk exec`, `--json`,
+Plain `tk` opens the TUI without classification. A terminal prompt also opens
+the TUI directly when tool or plan confirmation is requested, or when both
+`TK_CLOUD_URL` and `TK_WORKSPACE_ID` are configured. A headless run with
+cloud posting enabled sends only its own redacted prompt and final answer.
+It never reads another session's file.
+
+Explicit `tk exec`, `--json`,
 and any non-TTY stdin or stdout bypass classification and use headless execution.
 Piped input therefore does not trigger native questions or open a TUI.
 
