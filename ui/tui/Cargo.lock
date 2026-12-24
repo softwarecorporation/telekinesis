@@ -3438,6 +3438,7 @@ dependencies = [
  "parking_lot",
  "reqwest",
  "rs_ai_oauth",
+ "rustix",
  "rx4",
  "serde",
  "serde_json",

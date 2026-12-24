@@ -11,7 +11,7 @@ use rx4::provider::{Message, Provider, ProviderError, StreamEvent, StreamResult}
 use serde_json::{json, Value};
 
 use crate::codex_provider::{messages_to_responses_input, tools_to_responses_tools};
-use crate::openai_chat::{session_id, OpenAiChatProvider};
+use crate::openai_chat::{feed_sse, session_id, OpenAiChatProvider};
 
 /// Base URL for OpenCode Go chat/completions models such as DeepSeek.
 pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
@@ -86,7 +86,7 @@ impl ResponsesStream {
         self,
         request: reqwest::RequestBuilder,
     ) -> Result<StreamResult, ProviderError> {
-        let Self { id, name } = self;
+        let name = self.name;
         let response = request
             .send()
             .await
@@ -100,54 +100,59 @@ impl ResponsesStream {
             )));
         }
 
-        // Same SSE fan-out shape as the Codex Responses path: deltas stream
-        // to the UI, tool calls accumulate and emit at the end of the body.
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent, ProviderError>>();
-        let mut byte_stream = response.bytes_stream();
-        tokio::spawn(async move {
-            let mut buffer = String::new();
-            let mut calls: BTreeMap<usize, ToolCall> = BTreeMap::new();
-            let mut failed: Option<ProviderError> = None;
-            while let Some(chunk) = byte_stream.next().await {
-                let chunk = match chunk {
-                    Ok(chunk) => chunk,
-                    Err(error) => {
-                        failed = Some(ProviderError::Api(format!(
-                            "{id} stream read failed: {error}"
-                        )));
-                        break;
-                    }
-                };
-                buffer.push_str(&String::from_utf8_lossy(&chunk));
-                while let Some(position) = buffer.find("\n\n") {
-                    let block = buffer[..position].to_string();
-                    buffer = buffer[position + 2..].to_string();
-                    if let Err(error) = handle_sse_block(name, &block, &tx, &mut calls) {
-                        failed = Some(error);
-                        break;
-                    }
-                }
-                if failed.is_some() {
-                    break;
-                }
-            }
-            if failed.is_none() && !buffer.trim().is_empty() {
-                failed = handle_sse_block(name, &buffer, &tx, &mut calls).err();
-            }
-            if let Some(error) = failed {
-                let _ = tx.send(Err(error));
-            } else {
-                for call in calls.into_values() {
-                    let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
-                }
-            }
-            let _ = tx.send(Ok(StreamEvent::Done));
-        });
+        tokio::spawn(self.pump(response.bytes_stream(), tx));
 
         let stream = stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
         });
         Ok(Box::new(Box::pin(stream)))
+    }
+
+    async fn pump<T: AsRef<[u8]>, E: std::fmt::Display>(
+        self,
+        mut stream: impl futures::Stream<Item = Result<T, E>> + Unpin,
+        tx: tokio::sync::mpsc::UnboundedSender<Result<StreamEvent, ProviderError>>,
+    ) {
+        let mut buffer = Vec::new();
+        let mut calls = BTreeMap::new();
+        loop {
+            let next = stream.next().await;
+            let chunk = match &next {
+                Some(Ok(chunk)) => chunk.as_ref(),
+                None => b"\n\n",
+                Some(Err(error)) => {
+                    let _ = tx.send(Err(ProviderError::Stream(format!(
+                        "{} stream read failed: {error}",
+                        self.id
+                    ))));
+                    return;
+                }
+            };
+            match feed_sse(&mut buffer, chunk, |block| {
+                handle_sse_block(self.name, block, &tx, &mut calls)
+            }) {
+                Ok(true) => {
+                    for call in calls.into_values() {
+                        let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
+                    }
+                    let _ = tx.send(Ok(StreamEvent::Done));
+                    return;
+                }
+                Ok(false) if next.is_none() => {
+                    let _ = tx.send(Err(ProviderError::Stream(format!(
+                        "{} stream ended before response.completed",
+                        self.name
+                    ))));
+                    return;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -217,15 +222,20 @@ fn handle_sse_block(
     block: &str,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<StreamEvent, ProviderError>>,
     calls: &mut BTreeMap<usize, ToolCall>,
-) -> Result<(), ProviderError> {
+) -> Result<bool, ProviderError> {
     let data = block
         .lines()
         .filter_map(|line| line.strip_prefix("data:"))
         .map(str::trim)
         .collect::<Vec<_>>()
         .join("\n");
-    if data.is_empty() || data == "[DONE]" {
-        return Ok(());
+    if data.is_empty() {
+        return Ok(false);
+    }
+    if data == "[DONE]" {
+        return Err(ProviderError::Stream(format!(
+            "{name} ended before response.completed"
+        )));
     }
     let event: Value = serde_json::from_str(&data)
         .map_err(|error| ProviderError::Api(format!("invalid {name} SSE event: {error}")))?;
@@ -316,6 +326,10 @@ fn handle_sse_block(
             {
                 let _ = tx.send(Ok(StreamEvent::Usage(usage)));
             }
+            if event_type == "response.incomplete" {
+                return Err(ProviderError::Stream(format!("{name} response incomplete")));
+            }
+            return Ok(true);
         }
         "error" | "response.failed" => {
             return Err(ProviderError::Api(format!(
@@ -325,7 +339,7 @@ fn handle_sse_block(
         }
         _ => {}
     }
-    Ok(())
+    Ok(false)
 }
 
 pub fn provider_arc(api_key: impl Into<String>) -> Arc<dyn Provider> {
@@ -403,7 +417,7 @@ mod tests {
             r#"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"read","arguments":""}}"#,
             r#"data: {"type":"response.function_call_arguments.delta","output_index":0,"call_id":"c1","delta":"{\"path\":\""}"#,
             r#"data: {"type":"response.function_call_arguments.done","output_index":0,"call_id":"c1","arguments":"{\"path\":\"a.txt\"}"}"#,
-            "data: [DONE]",
+            r#"data: {"type":"response.completed"}"#,
         ];
         for block in blocks {
             handle_sse_block("OpenCode Go", block, &tx, &mut calls).unwrap();
@@ -434,6 +448,55 @@ mod tests {
             &mut calls,
         );
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn split_utf8_survives_until_completion_and_usage_precedes_done() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let data = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"🌊\"}\r\n\r\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"output_tokens\":3}}}\n\n",
+        );
+        ResponsesStream {
+            id: "test",
+            name: "test",
+        }
+        .pump(
+            stream::iter(data.as_bytes().chunks(1).map(Ok::<_, std::io::Error>)),
+            tx,
+        )
+        .await;
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Delta(s)) if s == "🌊"));
+        assert!(
+            matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(u)) if u.output_tokens == 3)
+        );
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unfinished_responses_never_release_partial_calls_or_done() {
+        let incomplete = "data: {\"type\":\"response.incomplete\",\"response\":{\"usage\":{\"input_tokens\":5}}}\n\n";
+        for (end, has_usage) in [("", false), ("data: [DONE]\n\n", false), (incomplete, true)] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let chunks = [
+                "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"name\":\"read\",\"arguments\":\"{\"}}\n\n",
+                end,
+            ];
+            ResponsesStream {
+                id: "test",
+                name: "test",
+            }
+            .pump(stream::iter(chunks.map(Ok::<_, std::io::Error>)), tx)
+            .await;
+            if has_usage {
+                assert!(
+                    matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(u)) if u.input_tokens == 5)
+                );
+            }
+            assert!(rx.try_recv().unwrap().is_err());
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]
