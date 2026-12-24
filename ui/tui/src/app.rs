@@ -54,7 +54,7 @@ pub(crate) const MODELS_REFRESH_HINT: std::time::Duration = std::time::Duration:
 
 /// (command, description) — pi-style autocomplete shows the description next
 /// to each command name.
-pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
+pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/login", "sign in with a provider"),
     ("/providers", "browse and configure providers"),
     ("/provider", "alias for /providers"),
@@ -96,6 +96,9 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
     ("/todo", "read or append .tasks/TODO.md"),
     ("/todos", "show the agent's todo list"),
     ("/memory", "search MEMORY.md and memory/*.md"),
+    ("/changes", "preview file undo: /changes [restore] [count]"),
+    ("/undo", "undo eligible file changes: /undo [count]"),
+    ("/restore", "redo undone file changes: /restore [count]"),
     ("/clear", "clear messages and reset cost"),
     ("/cost", "show cost breakdown"),
     ("/usage", "local request/token totals per provider"),

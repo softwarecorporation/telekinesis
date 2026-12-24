@@ -225,7 +225,7 @@ pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
 }
 
 #[cfg(feature = "pi-compat")]
-fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow::Result<()> {
+pub(crate) fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow::Result<()> {
     use rx4::provider::Message;
 
     let mut messages: Vec<Message> = Vec::new();
@@ -513,6 +513,10 @@ fn run_tui_with_prompt(
     #[cfg(feature = "pi-compat")]
     if let Some(session) = &loaded_session {
         restore_agent_session(&mut agent, session)?;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Err(error) = agent.enable_file_checkpoints() {
+        tracing::debug!(%error, "file undo unavailable");
     }
     #[cfg(feature = "pi-compat")]
     let pi_extensions = prefs

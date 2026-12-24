@@ -170,6 +170,11 @@ pub(crate) fn build_session(
     let subagent_manager = Arc::new(ParkingMutex::new(subagent));
     let tools = tools::build_tool_registry(&subagent_manager, mcp);
     agent.set_tools(tools);
+    let feedback = std::env::var_os("TK_FEEDBACK").as_deref() != Some(std::ffi::OsStr::new("0"));
+    agent.set_feedback_enabled(feedback);
+    agent.set_read_tracking_enabled(feedback);
+    agent.fold_tool_results = true;
+    agent.set_progressive_mcp(cfg!(feature = "mcp"));
     subagent_manager.lock().set_tools(agent.tools.clone());
     agent.set_workspace_root(workspace);
     agent.load_project_context();
