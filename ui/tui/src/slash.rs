@@ -301,7 +301,7 @@ fn file_history(agent: &Mutex<Agent>, command: &str, arg: &str) -> String {
         (false, false) => ("Undid", agent.undo(n)),
         (false, true) => ("Restored", agent.redo(n)),
     };
-    match result {
+    let mut message = match result {
         Ok(paths) => {
             let files = paths
                 .iter()
@@ -311,7 +311,11 @@ fn file_history(agent: &Mutex<Agent>, command: &str, arg: &str) -> String {
             format!("{action} {n} file-changing turn(s):\n{files}")
         }
         Err(error) => format!("File history: {error}"),
+    };
+    for path in agent.take_file_checkpoint_backups() {
+        message.push_str(&format!("\nRetained backup (inspect before deleting): {path:?}"));
     }
+    message
 }
 
 pub(crate) fn handle_slash_command(
