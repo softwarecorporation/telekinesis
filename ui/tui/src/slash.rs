@@ -147,11 +147,17 @@ pub(crate) fn is_reserved_command(name: &str) -> bool {
 
 /// Returns true only for an extension command. Native commands always retain priority.
 #[cfg(feature = "pi-compat")]
+pub(crate) struct PendingExtensionCommand {
+    pub name: String,
+    pub result: std::sync::mpsc::Receiver<Result<pi::extensions::CommandEffects, String>>,
+}
+
+#[cfg(feature = "pi-compat")]
 pub(crate) fn handle_extension_command(
     app: &mut App,
     input: &str,
     agent: &Arc<Mutex<Agent>>,
-    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    _tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
     runtime: Option<&pi::extensions::ExtensionRuntime>,
 ) -> bool {
     let Some(runtime) = runtime else { return false };
@@ -186,19 +192,51 @@ pub(crate) fn handle_extension_command(
     }
     app.clear_input();
     app.slash_suggestions.clear();
-    let result = if app.busy || app.providers_connecting {
+    let result = if app.busy || app.providers_connecting || app.pi_command.is_some() {
         Err(anyhow::anyhow!(
             "Pi commands require an idle, connected agent"
         ))
     } else {
         match agent.try_lock() {
-            Ok(agent) => runtime.invoke_command(&agent, name, args),
+            Ok(agent) => runtime.start_command(&agent, name, args),
             Err(_) => Err(anyhow::anyhow!("Pi commands require an idle agent")),
         }
     };
     match result {
+        Ok(result) => {
+            app.pi_command = Some(PendingExtensionCommand {
+                name: name.into(),
+                result,
+            });
+            push_system_message(app, format!("Pi /{name} running · Esc or Ctrl+C cancels"));
+        }
+        Err(error) => push_system_message(app, format!("Pi /{name} failed: {error}")),
+    }
+    true
+}
+
+#[cfg(feature = "pi-compat")]
+pub(crate) fn poll_extension_command(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
+    let Some(pending) = &app.pi_command else {
+        return;
+    };
+    let result = match pending.result.try_recv() {
+        Ok(result) => result,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        Err(_) => Err("Pi command disconnected".into()),
+    };
+    let name = app.pi_command.take().unwrap().name;
+    app.pi_dialog = None;
+    match result {
         Ok(effects) => {
             if let Some(new_name) = &effects.session_name {
+                if let Ok(locked) = agent.try_lock() {
+                    locked.session_handle().write().name.clone_from(new_name);
+                }
                 let saved = match &mut app.session {
                     Some((session, dir)) => {
                         session.append_session_name(new_name);
@@ -214,7 +252,7 @@ pub(crate) fn handle_extension_command(
                             "Pi /{name}: session name changed in memory but was not saved: {error}"
                         ),
                     );
-                    return true;
+                    return;
                 }
             }
             for notification in effects.notifications {
@@ -236,7 +274,6 @@ pub(crate) fn handle_extension_command(
         }
         Err(error) => push_system_message(app, format!("Pi /{name} failed: {error}")),
     }
-    true
 }
 
 pub(crate) fn handle_slash_command(
@@ -416,6 +453,7 @@ pub(crate) fn handle_slash_command(
             }
         }
         "/usage" => {
+            push_system_message(app, app.usage.describe());
             push_system_message(
                 app,
                 telekinesis_router::format_table(&telekinesis_router::load_log()),
@@ -424,7 +462,7 @@ pub(crate) fn handle_slash_command(
         "/cost" => {
             app.refresh_cost();
             push_system_message(app, format!(
-                    "Input: {} tokens (cached reads: {}, cache writes: {}), Output: {} tokens, Cache hit: {:.1}%, Cost: ${:.4}",
+                    "Main input: {} tokens (cached reads: {}, cache writes: {}), Output: {} tokens, Cache hit: {:.1}%, Main-only harness estimate: ${:.4} (may omit unpriced models and nested work; not an invoice)",
                     app.input_tokens,
                     app.cache_read_tokens,
                     app.cache_write_tokens,
@@ -432,6 +470,7 @@ pub(crate) fn handle_slash_command(
                     if app.input_tokens == 0 { 0.0 } else { app.cache_read_tokens as f64 * 100.0 / app.input_tokens as f64 },
                     app.cost
                 ));
+            push_system_message(app, app.usage.describe());
         }
         "/sessions" => {
             #[cfg(feature = "pi-compat")]
@@ -717,9 +756,9 @@ pub(crate) fn handle_slash_command(
             "" => push_system_message(
                 app,
                 if app.tool_approval_bypassed() {
-                    "Tool approval: BYPASSED (every tool call runs without asking). Use /approvals ask to restore prompts."
+                    "Tool approval: automatic (policy/scope and plugin vetoes still apply). Shift+` (~) at an empty idle prompt or /approvals ask enables prompts."
                 } else {
-                    "Tool approval: ask (y allow, n deny). Use /approvals bypass to auto-approve every tool call."
+                    "Tool approval: ask (y allow, n deny). Shift+` (~) at an empty idle prompt or /approvals bypass disables prompts."
                 },
             ),
             _ => push_system_message(app, "Usage: /approvals ask|bypass"),

@@ -88,7 +88,7 @@ pub(crate) fn execute_darash_search(ctx: Arc<ToolContext>, args: String) -> Tool
     })
 }
 
-pub(crate) fn register_darash_tool(tools: &mut ToolRegistry) {
+pub(crate) fn register_darash_tool(tools: &ToolRegistry) {
     tools.register(
         ToolDefinition::new_fn(
             DARASH_TOOL_NAME,

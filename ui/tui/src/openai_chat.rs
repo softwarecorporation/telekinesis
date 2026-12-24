@@ -388,21 +388,15 @@ fn handle_chat_sse_block(
             }
         }
     }
-    match event["choices"][0]
+    let finish = event["choices"][0]
         .get("finish_reason")
-        .and_then(Value::as_str)
-    {
-        Some("stop") => {
-            state.terminated = true;
-            let _ = tx.send(Ok(StreamEvent::Done));
+        .and_then(Value::as_str);
+    if !state.terminated && matches!(finish, Some("stop" | "tool_calls")) {
+        for call in state.calls.split_off(&0).into_values() {
+            let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
         }
-        Some("tool_calls") => {
-            for call in state.calls.split_off(&0).into_values() {
-                let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
-            }
-            state.terminated = true;
-        }
-        _ => {}
+        state.terminated = true;
+        let _ = tx.send(Ok(StreamEvent::Done));
     }
     Ok(())
 }
@@ -551,7 +545,7 @@ mod tests {
         assert_eq!(tool_calls[0].id, "c1");
         assert_eq!(tool_calls[0].name, "read");
         assert_eq!(tool_calls[0].arguments, "{}");
-        assert_eq!(dones, 0);
+        assert_eq!(dones, 1);
         assert!(state.terminated);
     }
 
@@ -572,11 +566,14 @@ mod tests {
         }
         drop(tx);
 
-        let (_, usages, tool_calls, _) = drain(&mut rx);
-        assert_eq!(usages, 1);
-        assert_eq!(tool_calls.len(), 1);
-        assert_eq!(tool_calls[0].id, "c1");
-        assert_eq!(tool_calls[0].name, "ls");
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(_))));
+        let Ok(StreamEvent::ToolCall(call)) = rx.try_recv().unwrap() else {
+            panic!("expected tool call before Done");
+        };
+        assert_eq!(call.id, "c1");
+        assert_eq!(call.name, "ls");
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
+        assert!(rx.try_recv().is_err());
         assert!(state.terminated);
     }
 }
