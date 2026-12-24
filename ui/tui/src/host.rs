@@ -114,10 +114,13 @@ pub fn cycle_scopes() -> &'static [&'static str] {
 }
 
 pub fn apply_scope(agent: &mut Agent, scope: Scope) {
-    agent.set_scope(scope);
+    agent.scope = scope;
+    let profile = mode::profile(scope);
+    agent.policy.apply_scope(&profile.policy);
+    agent.set_policy(agent.policy.clone());
     let base =
         crate::memory::inject_pager(include_str!("../SYSTEM_PROMPT.md"), &agent.workspace_root);
-    agent.set_system_prompt(base);
+    agent.set_system_prompt(mode::compose_prompt(Some(&base), &profile));
     let prewalk = session_prewalk(&agent.model);
     apply_prewalk_model(agent, &prewalk.lock());
     install_host_hooks(agent, scope, prewalk);
