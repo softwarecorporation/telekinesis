@@ -640,6 +640,13 @@ pub(crate) fn handle_slash_command(
                     push_system_message(app, "Usage: /resume <n> — list sessions with /sessions");
                     return;
                 };
+                if !app.queued_prompts.is_empty() {
+                    push_system_message(
+                        app,
+                        "Cannot switch sessions with queued prompts. Use /queue resume to run them here or /queue clear to discard them, then retry /resume <n>.",
+                    );
+                    return;
+                }
                 let files = session_files();
                 let Some(path) = files.get(index.wrapping_sub(1)) else {
                     push_system_message(

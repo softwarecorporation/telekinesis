@@ -3649,6 +3649,25 @@ mod tests {
         assert_eq!(guard.todos().items[0].content, "saved todo");
         drop(guard);
 
+        app.queued_prompts = ["missed steer".into(), "follow-up".into()].into();
+        app.queue_paused = true;
+        let switch = format!("/resume {other_index}");
+        handle_slash_command(&mut app, &switch, &agent, &tx);
+        assert_eq!(app.session.as_ref().unwrap().0.header.model, "test-model");
+        assert_eq!(
+            agent.try_lock().unwrap().messages.read()[0].content,
+            "saved message"
+        );
+        assert!(app.queue_paused);
+        assert_eq!(app.queued_prompts, ["missed steer", "follow-up"]);
+        let notice = &app.messages.last().unwrap().content;
+        assert!(notice.contains("/queue resume") && notice.contains("/queue clear"));
+
+        handle_slash_command(&mut app, "/queue clear", &agent, &tx);
+        handle_slash_command(&mut app, &switch, &agent, &tx);
+        assert_eq!(app.session.as_ref().unwrap().0.header.model, "other-model");
+        assert!(app.queued_prompts.is_empty());
+
         use std::io::Write as _;
         let source = &files[saved_index - 1];
         let mut file = std::fs::OpenOptions::new()
