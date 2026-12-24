@@ -1,0 +1,301 @@
+# Reproduce the Luna CLI comparison
+
+From the repository root, run `python3 -B bench/luna/report.py` to recompute
+the tables from the public measurements without a key, Docker or API calls.
+The instructions below cover a new evaluation.
+
+The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).
+This comparison uses `gpt-6-luna` through OpenAI, with reasoning effort forced to
+`none`. Do not compare its measurements directly with upstream's GLM model,
+`max` effort request, older clients, or execution schedule.
+
+## Prepare the host and clients
+
+Use Python 3.12 or newer, Git, curl, tar, and Docker with Linux ARM64 support and
+cgroup v2 memory accounting. `deep.py` uses `tarfile`'s `filter='data'` API.
+Cross-compilation also requires Rust, the Linux ARM64 target, Zig, and
+`cargo-zigbuild`. The Python scripts otherwise use the standard library.
+
+Setup and task preparation need public network access for releases, repositories,
+container images, and packages. They do not make inference requests. Do not run
+them as part of an offline dry-run check.
+
+1. Protect the private directory before setup. Preserve the other exclude rules.
+
+   ```sh
+   exclude=$(git rev-parse --git-path info/exclude)
+   grep -qxF '/.amp/in/' "$exclude" || printf '\n/.amp/in/\n' >> "$exclude"
+   git check-ignore .amp/in/luna/bin/candidate
+   umask 077
+   ```
+
+2. Install the base image, released telekinesis, and comparison clients.
+
+   ```sh
+   python3 -B bench/luna/setup.py
+   ```
+
+   `setup.py` builds `tk-luna-base:latest` from a digest-pinned Ubuntu 24.04
+   image and installs Python, Git, ripgrep, curl, and CA certificates. It checks
+   the platform and Ubuntu version of an existing tag, but does not rebuild it.
+   Release archives have SHA-256 checks in `setup.py` and `clients.py`.
+   `clients.py` installs all comparison clients, including Codex's companion
+   `codex-code-mode-host` and Pi's sibling assets.
+
+3. Build and install the candidate after setup has created `bin`.
+
+   ```sh
+   rustup target add aarch64-unknown-linux-gnu
+   (cd ui/tui && cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.36)
+   install -m 755 ui/tui/target/aarch64-unknown-linux-gnu/release/tk .amp/in/luna/bin/candidate
+   shasum -a 256 .amp/in/luna/bin/candidate ui/tui/Cargo.lock
+   git rev-parse HEAD
+   git diff -- ui/tui/Cargo.toml ui/tui/Cargo.lock
+   rustc --version
+   cargo zigbuild --version
+   zig version
+   ```
+
+   The copy command assumes Cargo's default target directory. Adjust its source
+   if `CARGO_TARGET_DIR` is set. Keep the build command, source revision, dirty
+   diff, lockfile hash, toolchain versions, and binary hash with the private run
+   records. A package version alone does not identify a candidate built from a
+   modified checkout. Use the checked-out default features, not `--features full`.
+   `--locked` fixes dependency resolution but does not make source edits immutable.
+
+The installed versions are defined in the scripts.
+
+| Client identifier | Version or source |
+|---|---|
+| `tk` | telekinesis release `v0.6.31`, Linux ARM64 |
+| `candidate` | Local telekinesis build above, package `0.6.32` at documentation time |
+| `pikachu` | `govijr/Pikachu` `v1.0.1` |
+| `crush` | `charmbracelet/crush` `v1.2.0` |
+| `codex` | `openai/codex` `rust-v0.180.0` |
+| `fx` | `vercel-labs/fx` `v0.0.21` |
+| `omp` | `can1357/oh-my-pi` `v19.8.14` |
+| `opencode` | `anomalyco/opencode` `v2.6.7` |
+| `pi` | `earendil-works/pi` `v1.11.0` |
+
+Upstream tested Pikachu `0.2.1`. Here Pikachu ran with `--no-save --no-undo`
+and each client started with a fresh home. See [client settings](clients.py).
+For Debian `/app` fixtures, `run.py` invokes both telekinesis binaries through
+the checksum-pinned Ubuntu loader and libraries in `bin`. The published `tk`
+needs glibc 2.39. The candidate targets glibc 2.36, but follows the same wrapper.
+
+## Prepare the tasks before a live batch
+
+`run.py` calls the appropriate adapter's `prepare` action for each job. To move
+downloads and image creation out of the measurement session, prepare each task
+before starting a batch. These are setup commands, not dry runs.
+
+```sh
+python3 -B bench/luna/local.py prepare config_fix
+python3 -B bench/luna/terminal.py prepare ontology-kg-querying
+python3 -B bench/luna/deep.py prepare cattrs-partial-structuring-recovery
+```
+
+Repeat with the task names in `run.py`'s `LOCAL`, `TERMINAL`, and `DEEP` lists.
+Each command emits a JSON object with `image`, `cwd`, and `prompt`. Preserve image
+IDs and adapter revisions. Do not replace cached image tags during a batch.
+
+The default suite contains the same task groups as upstream.
+
+| Group | Tasks | Pinned task source |
+|---|---|---|
+| Local starter and hard | The 16 identifiers in `LOCAL` | Pikachu `4cc377dda40fdeae0a2eab71c732ecef7777f8ba` |
+| Terminal-Bench 4.1 | `ontology-kg-querying`, `session-window-debug`, `sound-change-cascade`, `wal-recovery-ordering` | `4070d6cef56a7d20cb5dc98d5e10ada88a6b9440` |
+| Terminal-Bench 2.1 | `cancel-async-tasks`, `constraints-scheduling` | `12b7565679ce5006230b820666353673a133db93` |
+| DeepSWE 1.1 | `cattrs-partial-structuring-recovery`, `tomlkit-toml-table-converters` | `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea` |
+
+`deep.py list` also selects ten additional Python tasks by sorting the SHA-256
+of `luna:` plus each eligible task identifier. The pool comes from Harness Hub
+revision `62314e1806886cf53a2277c5b976911b95e71eef`. It excludes the original
+pair and `bandit-`, `pwntools-`, and `ipython-` prefixes. Listing can download
+metadata on a cold cache. The additional tasks are not in the default suite.
+For a separate matched sample, run `python3 -B bench/luna/deep.py list` and
+pass the last ten identifiers to `--tasks` with `--clients tk candidate --repeats 1`.
+
+### Account for the environment adaptations
+
+- `local.py` reads task files from pinned Git objects. The task image excludes
+  `verify.sh`. Grading injects the trusted verifier only after the agent exits.
+  `todo_feature` also needs the verifier's `todo-old.json` reset fixture.
+  Avoid the adapter's early-control `node:22` fallback by running setup first.
+- `terminal.py` uses digest-pinned Python 3.12 or 3.13 images, with Git,
+  ripgrep, tmux, and procps. Verifier packages are installed during preparation.
+  The two older tasks use preinstalled pytest instead of online bootstrap.
+  The ontology verifier uses cached wheels checked against upstream lockfile
+  hashes and an offline pip install. The WAL verifier publishes its readiness
+  socket after `listen()` to avoid a startup race.
+- `deep.py` builds from a digest-pinned Python 3.12 Bookworm image and the task's
+  repository base commit. It changes the tomlkit dependency setup and fetches
+  its test submodule. It pins pytest for the sqlfmt and sqlite-utils extra tasks
+  to preserve frozen test identifiers. The sqlite-utils verifier uses a `/tmp`
+  tmpfs to avoid Docker Desktop overlay fsync overhead.
+
+These are local adaptations, not official Terminal-Bench, DeepSWE, or Harness
+Hub leaderboard runs. Task definitions are fetched into the private cache,
+not vendored here.
+
+## Inspect the job plan without making requests
+
+Without `--live`, `run.py` only prints a JSON job list. It does not prepare tasks,
+start containers, validate installed clients, or call the provider. Remove the
+dedicated key from the dry-run environment as an extra precaution.
+
+```sh
+env -u TK_BENCH_OPENAI_API_KEY python3 -B bench/luna/run.py docs_calibration \
+	--clients tk candidate pikachu crush codex fx omp opencode pi \
+	--tasks calibration --repeats 1 --workers 1
+
+env -u TK_BENCH_OPENAI_API_KEY python3 -B bench/luna/run.py docs_core \
+	--clients tk candidate pikachu crush --repeats 5 --workers 2
+
+env -u TK_BENCH_OPENAI_API_KEY python3 -B bench/luna/run.py docs_local \
+	--clients codex fx omp opencode pi \
+	--tasks config_fix csv2json dedupe_emails fizzbuzz logparse median_fix \
+	rename_refactor wordfreq diffu expr_eval formula lru_ttl mdtable rate_fix \
+	refactor_statsapp todo_feature --repeats 5 --workers 2
+```
+
+The plans contain 9 calibration jobs, 480 core jobs, and 400 additional local
+jobs respectively. These are planned job counts, not completed observations.
+The planner uses seed `20261224`, randomizes task and client order within each
+repeat, and defaults to five repeats and two workers. A dry run accepts unknown
+task or client names, so inspect the identifiers as well as the count.
+
+## Run live jobs only after approving spend
+
+The following commands make paid requests.
+Provide a dedicated `TK_BENCH_OPENAI_API_KEY` through your secret manager or a
+non-echoing shell prompt. Do not put the key in commands, logs, or tracked files.
+
+First, copy the calibration dry-run command, choose a fresh batch identifier,
+and add `--live`. Calibration asks each client to write `answer.txt` containing
+`42`; it is a transport check, not a benchmark task. Then run the core and
+additional-local commands with fresh identifiers and `--live`. Keep calibration
+out of benchmark exports. Do not start the full plan until the remaining budget
+and calibration records have been reviewed.
+
+```sh
+python3 -B bench/luna/run.py luna_core_v1 \
+	--clients tk candidate pikachu crush --repeats 5 --workers 2 --live
+
+python3 -B bench/luna/run.py luna_local_v1 \
+	--clients codex fx omp opencode pi \
+	--tasks config_fix csv2json dedupe_emails fizzbuzz logparse median_fix \
+	rename_refactor wordfreq diffu expr_eval formula lru_ttl mdtable rate_fix \
+	refactor_statsapp todo_feature --repeats 5 --workers 2 --live
+```
+
+The meter reserves $0.50 before forwarding each request and enforces a shared
+$25 ceiling across all rows in `.amp/in/luna/usage.db`, including other batches.
+Unknown charges retain their reservation. The ceiling is a local estimate,
+not a provider billing guarantee. Review the rate constants and actual account
+limits before use. Do not delete the ledger to bypass the cap. A full plan is
+not guaranteed to fit within the remaining budget.
+
+Each trial forwards at most 50 requests. Further attempts receive a local error.
+The meter accepts only the configured model and the Chat Completions or Responses
+endpoint, forces `store=false` and reasoning `none`, and caps output at 8,192
+tokens per request. Codex uses Responses. Other configured clients use Chat
+Completions. The meter buffers provider responses, including streams, before
+returning them, so streaming latency is not native client latency.
+
+Completed trials are skipped only when their manifest still matches the binary,
+prompt, agent image ID, and relevant scripts. An incomplete trial directory
+blocks reuse of that trial name. Inspect failures and choose a new batch rather
+than overwriting records. Do not combine overlapping client/task/repeat keys
+in one report. The manifest does not capture every dependency or verifier image.
+
+## Keep credentials and raw records private
+
+Agent containers use `--network none`. A sidecar shares the agent's network
+namespace and exposes only a loopback model endpoint. It relays requests over
+Docker stdio to `meter.py` on the host. Only the host meter receives the real
+provider key; clients receive a generated local placeholder token.
+
+Clients have a fresh `/tmp/agent` home. The host checkout, credential stores, and
+Docker socket are not mounted. The `bin` and `clients` directories are mounted
+read-only. `clients.py` disables supported updates, telemetry, model fetching,
+web search, and saved sessions through client-specific settings. The network
+isolation remains the main control when a client ignores a setting. Client
+permission prompts are disabled so the jobs can run unattended inside Docker.
+
+Keep all of `.amp/in/luna` private, especially these files:
+
+- `runs/<batch>.<client>.<task>.<repeat>/cli.log` contains native client output.
+- `private.jsonl` in each trial directory contains request bodies and provider
+  response bodies, including prompts, source text, and tool output.
+- `grade.log`, `manifest.json`, and `result.json` contain verifier details,
+  identities, and measurements. Review even these before sharing.
+- `usage.db` contains the shared request ledger and budget reservations.
+
+`run.py` sets umask `077` for new live records. This does not repair permissions
+on older files. Git exclusion is not encryption or access control. Do not publish
+raw logs, cache contents, or sessions. Inspect sanitized exports before sharing.
+
+## Grade and export completed observations
+
+Live jobs grade automatically after agent execution. Local tasks run a trusted
+verifier in the submitted container, with a 120-second verifier timeout, then
+discard the container. Terminal tasks copy `/app` into a fresh offline verifier
+container. DeepSWE transfers only `git diff --binary BASE HEAD` into a fresh
+verifier. Uncommitted DeepSWE edits do not count, as in upstream's task contract.
+
+Verifier failures and infrastructure failures are different. Adapter exceptions,
+missing telemetry, and provider errors can leave a trial without `result.json`.
+Do not count missing observations as measured losses or silently exclude them
+from coverage. A verifier pass can coexist with a nonzero agent exit or timeout.
+
+After an approved live batch, export through `report.py`. This command reads the
+local ledger and completed records; it makes no inference requests or verifier
+runs.
+
+```sh
+python3 -B bench/luna/report.py --batches luna_core_v1 luna_local_v1 \
+	--write .amp/in/luna/sanitized.jsonl
+```
+
+The exporter cross-checks each trial's call count, token totals, and successful
+provider statuses against the read-only ledger. It rejects duplicate observation
+keys and invalid rows. `--write` creates a new file and refuses to overwrite one.
+It exports selected measurement fields, not transcripts. With no `--batches`,
+the reporter reads `bench/luna/results.jsonl`.
+
+## Interpret timing and limits
+
+`wall_s` starts after the sidecar is ready and ends when the agent command exits.
+It includes Docker exec overhead, inference, and tools. It excludes preparation,
+grading, and container teardown. The agent deadline is 300 seconds for local
+tasks, 900 seconds for `cancel-async-tasks`, and 1,200 seconds for other public
+tasks. Calibration follows the nonlocal deadline. A timeout can still pass if
+the submitted work passes verification.
+
+For each report table, shared timing uses only the same task/repeat pairs where
+every listed client both passes and exits zero. The table reports median and
+minimum-to-maximum wall time on that intersection. The four-client full-suite
+table and nine-client local table therefore have different timing populations.
+Extra tasks use a separate `tk` versus `candidate` table. An empty intersection
+prints `n/a`. Shared timing is not typical latency across all attempts, and
+report inclusion does not explicitly test `wall_s` against the deadline.
+
+Agent containers have a 1.25 CPU quota, 4 GiB RAM, no extra swap, a 512-process
+limit, and `no-new-privileges`. There is no fixed CPU affinity. The sidecar and
+host meter are outside that cgroup. Terminal verifiers use 1.25 CPUs and 4 GiB;
+DeepSWE verifiers use 2 CPUs and 8 GiB. `peak_bytes` reads the agent container's
+`memory.peak` before grading and excludes sidecar and host memory. Default
+two-worker execution can add contention and is not upstream's serial schedule.
+
+Calls and tokens come from the host meter, not equivalent native tool-call
+events. The reporter's `At 50 calls` column counts forwarded requests, not all
+rejected attempts. It does not publish a cost ranking. Native tools, prompts,
+client APIs, context handling, and caching behavior differ between clients.
+
+Pinned base digests and release checksums do not pin apt repositories or every
+transitive package. Several prepared images reuse mutable local tags, and the
+DeepSWE cache trusts previously downloaded metadata and archives. Record image
+IDs and preserve caches for audit. Dry-run success proves only job construction;
+it does not prove binary compatibility, offline verifier readiness, available
+model access, grading correctness, or live budget sufficiency.
