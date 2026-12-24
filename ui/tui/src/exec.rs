@@ -483,7 +483,7 @@ fn send_session_tail(url: &str, body: &str, key: Option<&str>) -> anyhow::Result
     Ok(())
 }
 
-fn requested_provider(explicit: Option<&str>) -> Option<String> {
+pub(crate) fn requested_provider(explicit: Option<&str>) -> Option<String> {
     explicit
         .map(str::trim)
         .filter(|value| !value.is_empty())
