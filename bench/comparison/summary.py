@@ -62,11 +62,12 @@ def main():
         ("tk-before", ["tk"]),
         ("tk-after", ["tk"]),
         ("tk-recheck", ["tk"]),
+        ("tk-published", ["tk"]),
         ("references", ["fx", "codex", "pi", "opencode", "crush"]),
         ("pikachu-omp", ["pikachu", "omp"]),
     ]:
         path = root / f"{batch}.jsonl"
-        if batch in {"tk-after", "tk-recheck"} and not path.exists():
+        if batch in {"tk-after", "tk-recheck", "tk-published"} and not path.exists():
             continue
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         if {r["cli"] for r in rows} != set(clients):
