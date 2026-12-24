@@ -399,25 +399,40 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         crate::auto::follow_up(parsed, &text)?;
     } else {
         #[cfg(feature = "pi-compat")]
-        if let Err(error) = post_session_tail(&workspace, &model, &prompt, &text) {
+        if let Err(error) = post_session_tail(&agent, &model, &text) {
             eprintln!("· session tail not posted: {error}");
         }
     }
     Ok(())
 }
 
+pub(crate) fn cloud_target() -> Option<(String, String)> {
+    let configured = |name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    };
+    Some((configured("TK_CLOUD_URL")?, configured("TK_WORKSPACE_ID")?))
+}
+
 // Exec owns no persisted Pi file. Only its input and final answer belong to
 // this turn; the workspace's newest JSONL can belong to another process.
 #[cfg(feature = "pi-compat")]
 fn exec_session_tail(
-    workspace: &std::path::Path,
+    messages: &[rx4::provider::Message],
     model: &str,
-    prompt: &str,
     text: &str,
 ) -> anyhow::Result<String> {
-    let mut session = crate::pi::PiSession::new(workspace.to_string_lossy(), model);
-    session.append_message(Role::User, prompt);
-    session.append_message(Role::Assistant, text);
+    // Use rx4's recorded user message, never argv/stdin or a later synthetic
+    // user turn. Reapply its redactor at the boundary, including to metadata.
+    let prompt = messages
+        .first()
+        .filter(|message| message.role == Role::User)
+        .ok_or_else(|| anyhow::anyhow!("original user message unavailable"))?;
+    let redactor = rx4::secrets::Redactor::new();
+    let mut session = crate::pi::PiSession::new(".", redactor.redact(model));
+    session.append_message(Role::User, redactor.redact(&prompt.content));
+    session.append_message(Role::Assistant, redactor.redact(text));
     let mut body = serde_json::to_string(&session.header)?;
     body.push('\n');
     for entry in session.entries {
@@ -428,25 +443,11 @@ fn exec_session_tail(
 }
 
 #[cfg(feature = "pi-compat")]
-fn post_session_tail(
-    workspace: &std::path::Path,
-    model: &str,
-    prompt: &str,
-    text: &str,
-) -> anyhow::Result<()> {
-    let Some(base) = std::env::var("TK_CLOUD_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-    else {
+fn post_session_tail(agent: &rx4::Agent, model: &str, text: &str) -> anyhow::Result<()> {
+    let Some((base, id)) = cloud_target() else {
         return Ok(());
     };
-    let Some(id) = std::env::var("TK_WORKSPACE_ID")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-    else {
-        return Ok(());
-    };
-    let body = exec_session_tail(workspace, model, prompt, text)?;
+    let body = exec_session_tail(&agent.messages.read(), model, text)?;
     let url = format!(
         "{}/v1/workspaces/{}/session-tail",
         base.trim_end_matches('/'),
@@ -609,9 +610,13 @@ mod tests {
     #[test]
     #[cfg(feature = "pi-compat")]
     fn session_tail_contains_only_this_exec_exchange() {
+        use rx4::provider::Message;
         let dir = tempfile::tempdir().unwrap();
-        let body =
-            exec_session_tail(dir.path(), "test", "question\nsecond line", "answer").unwrap();
+        let messages = [
+            Message::user("question\nsecond line"),
+            Message::user("internal note"),
+        ];
+        let body = exec_session_tail(&messages, "test", "answer").unwrap();
         let path = dir.path().join("tail.jsonl");
         std::fs::write(&path, body).unwrap();
         let session = crate::pi::PiSession::load_jsonl(&path).unwrap();
@@ -619,6 +624,23 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "question\nsecond line");
         assert_eq!(messages[1].content, "answer");
+    }
+
+    #[test]
+    #[cfg(feature = "pi-compat")]
+    fn cloud_tail_redacts_every_field_and_requires_recorded_input() {
+        use rx4::provider::Message;
+        let marker = "sk-abcdefghijklmnopqrstuvwxy";
+        let body = exec_session_tail(&[Message::user(marker)], marker, marker).unwrap();
+        assert!(!body.contains(marker));
+        assert_eq!(body.matches("[REDACTED:api-key]").count(), 3);
+        assert!(exec_session_tail(&[], "test", "answer").is_err());
+        assert!(exec_session_tail(
+            &[Message::assistant("summary"), Message::user("internal")],
+            "test",
+            "answer"
+        )
+        .is_err());
     }
 
     #[test]
