@@ -1,11 +1,11 @@
 # Five live coding tasks on GLM-5.3
 
-TK 0.6.30 and both 0.6.31 builds passed all five tasks. From 0.6.30 to
-the post-review build, median wall time fell from 1,785.40 to 1,466.44 ms.
-Median adapter time fell from 1,761.86 to 1,437.80 ms. Median peak RSS rose
-from 5.88 to 6.08 MiB. These runs don't establish a speed advantage.
+All four tk builds passed all five tasks. From the local 0.6.30 build to
+the published 0.6.31 binary, median wall time fell from 1,785.40 to 1,328.07 ms.
+Median adapter time fell from 1,761.86 to 1,298.56 ms. Median peak RSS rose
+from 5.88 to 5.91 MiB. These runs don't establish a speed advantage.
 
-All 50 requests returned GLM-5.3 responses. Each build got one attempt at
+All 55 requests returned GLM-5.3 responses. Each build got one attempt at
 each of the same five [HumanEval](https://github.com/openai/human-eval)
 Python functions. Times and memory are medians, with the minimum and maximum
 in parentheses. **Passed** is the primary stdout score. The last two columns
@@ -16,6 +16,7 @@ show separate grading checks, not additional attempts.
 | tk-before | 5 | 1785.40 (1120.07–2228.78) | 1761.86 | 14.79 | 5.88 (5.84–5.91) | 5/5 | 5/5 | — |
 | tk-after | 5 | 1349.68 (1019.47–4772.72) | 1331.08 | 12.26 | 5.98 (5.94–6.06) | 5/5 | 5/5 | — |
 | tk-recheck | 5 | 1466.44 (1359.52–2574.53) | 1437.80 | 15.91 | 6.08 (6.06–6.16) | 5/5 | 5/5 | — |
+| tk-published | 5 | 1328.07 (1163.34–6128.00) | 1298.56 | 9.77 | 5.91 (5.86–5.97) | 5/5 | 5/5 | — |
 | fx | 5 | 1899.82 (1709.96–5533.49) | 1739.93 | 37.60 | 6.45 (6.39–6.47) | 5/5 | 5/5 | — |
 | codex | 5 | 4182.74 (2341.13–6499.20) | 2688.50 | 421.54 | 87.34 (87.05–87.95) | 5/5 | 5/5 | — |
 | pi | 5 | 6353.86 (5090.84–10714.37) | 2458.82 | 1357.05 | 171.94 (166.91–174.55) | 4/5 | 4/5 | — |
@@ -50,6 +51,11 @@ The [post-review rerun](tk-recheck.jsonl) used
 at a one-minute load of 16.93. The local release build measured 9,211,968
 bytes before release packaging and profile-guided optimization. Its offline
 request template matched the first candidate byte for byte.
+
+The [published run](tk-published.jsonl) used the [v0.6.31 macOS ARM64 archive](https://github.com/softwarecorporation/telekinesis/releases/download/v0.6.31/tk-aarch64-apple-darwin.tar.gz)
+at a one-minute load of 13.15. The executable measured 8,240,240 bytes.
+The archive matched the published checksum and the offline request matched
+the first candidate. Only this run used the profile-guided release package.
 
 The separate [editing pilot](paired.json) used an earlier 0.6.31 build
 and the [native paired runner](https://github.com/softwarecorporation/telekinesis/blob/d44327b2b67948643ffb2dce5a90cad148dae257/bench/harbor/README.md).
@@ -144,7 +150,7 @@ python3 bench/comparison/summary.py "$s"
 To add a candidate, run `run tk --tk /path/to/candidate/tk` first. Review
 `$s/tk.json` again. Then repeat the command with `--live "$s/tk-after.jsonl"`
 and rerun the summary against `"$s"`. For another build, repeat the offline
-and live steps with `tk-recheck.jsonl` as the output. Keep each revision with
+and live steps with `tk-recheck.jsonl` or `tk-published.jsonl` as the output. Keep each revision with
 its results. Never commit the private request templates.
 
 ## Measurement and grading

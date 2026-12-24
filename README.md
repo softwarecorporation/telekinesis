@@ -12,15 +12,14 @@ stdio.
 
 ## Speed, memory and accuracy
 
-tk passed **5 of 5** HumanEval tasks on GLM-5.3 in all three runs. Each CLI got
+Both tk versions passed **5 of 5** HumanEval tasks on GLM-5.3. Each CLI got
 one attempt at the same five Python functions. Times include the model call.
 Peak memory is the median peak RSS of the launched process, not its whole
 process tree. These small, separately timed batches don't establish a winner.
 
 | CLI | Median wall | Median CPU | Peak memory | Tests passed |
 | --- | ---: | ---: | ---: | ---: |
-| tk 0.6.31 after review | 1.47 s | 16 ms | 6.08 MiB | 5/5 |
-| tk 0.6.31 first candidate | 1.35 s | 12 ms | 5.98 MiB | 5/5 |
+| [tk 0.6.31](https://github.com/softwarecorporation/telekinesis/releases/tag/v0.6.31) | 1.33 s | 10 ms | 5.91 MiB | 5/5 |
 | tk 0.6.30 | 1.79 s | 15 ms | 5.88 MiB | 5/5 |
 | [FX](https://github.com/vercel-labs/fx) | 1.90 s | 38 ms | 6.45 MiB | 5/5 |
 | [Pikachu](https://github.com/govijr/Pikachu) | 2.11 s | 28 ms | 9.73 MiB | 0/5 |
@@ -29,6 +28,10 @@ process tree. These small, separately timed batches don't establish a winner.
 | [OpenCode](https://github.com/anomalyco/opencode) | 6.81 s | 2,196 ms | 397.11 MiB | 1/5 |
 | [Oh My Pi](https://github.com/can1357/oh-my-pi) | 7.69 s | 2,199 ms | 630.81 MiB | 5/5 |
 | [Crush](https://github.com/charmbracelet/crush) | 7.81 s | 270 ms | 81.78 MiB | 4/5 |
+
+The published macOS ARM64 binary took 1.33 s per task at the median,
+including 1.30 s in the model adapter. Both earlier candidate runs are in
+the [full results](bench/comparison/README.md).
 
 The primary score grades CLI output as Python after normalizing fences and
 indentation. Removing Pikachu's usage footer alone raised its score to 5/5.
