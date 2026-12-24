@@ -117,9 +117,12 @@ impl Client {
         if let Some(reason) = result.get("stopReason") {
             ensure!(reason == "end_turn", "ACP turn stopped: {reason}");
         } else {
-            ensure!(result["content"].is_string(), "missing ACP stopReason");
+            ensure!(
+                legacy && result["content"].is_string(),
+                "missing ACP stopReason"
+            );
         }
-        if !self.streamed {
+        if legacy && !self.streamed {
             if let Some(text) = result["content"].as_str() {
                 std::io::stdout().write_all(text.as_bytes())?;
             }

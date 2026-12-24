@@ -1,10 +1,11 @@
 #![cfg(all(feature = "acp", unix))]
 
-use std::process::{Command, Output};
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
 
 // A real pipe peer: never send the next response until tk has replied.
 const AGENT: &str = r#"
-import json, os, signal, sys
+import json, os, signal, sys, time
 signal.alarm(10)
 mode = sys.argv[1]
 assert sys.argv[2:] == ['-v', '--version', 'two words']
@@ -30,6 +31,9 @@ if mode == 'legacy':
     send(id=turn['id'], result=dict(content='legacy answer'))
     sys.exit()
 assert turn['params']['prompt'] == [dict(type='text', text='hello world')]
+if mode == 'partial':
+    send(id=turn['id'], result=dict(content='partial'))
+    sys.exit()
 if mode == 'error':
     send(id=turn['id'], error=dict(code=-32000, message='test failure'))
     sys.exit()
@@ -44,6 +48,8 @@ def chunk(text, sid='s', kind='agent_message_chunk'):
 chunk('wrong session', 'other')
 chunk('private', kind='agent_thought_chunk')
 chunk('first ')
+while not os.path.exists(os.environ['FIRST_CHUNK_ACK']):
+    time.sleep(0.01)
 send(id='p', method='session/request_permission', params=dict(sessionId='s', options=[dict(kind='allow_once', optionId='yes', name='Yes')]))
 assert read() == dict(jsonrpc='2.0', id='p', result=dict(outcome=dict(outcome='cancelled')))
 send(id=turn['id'], method='fs/read_text_file', params={})
@@ -53,29 +59,57 @@ chunk('second')
 send(id=turn['id'], result=dict(stopReason='end_turn', content='do not repeat'))
 "#;
 
+fn client(mode: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
+    command.args([
+        "acp-client",
+        "hello world",
+        "--",
+        "python3",
+        "-c",
+        AGENT,
+        mode,
+        "-v",
+        "--version",
+        "two words",
+    ]);
+    command
+}
+
 fn run(mode: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tk"))
-        .args([
-            "acp-client",
-            "hello world",
-            "--",
-            "python3",
-            "-c",
-            AGENT,
-            mode,
-            "-v",
-            "--version",
-            "two words",
-        ])
-        .output()
-        .unwrap()
+    client(mode).output().unwrap()
 }
 
 #[test]
 fn streams_only_agent_text_and_denies_client_requests() {
-    let output = run("stream");
+    let dir = tempfile::tempdir().unwrap();
+    let ack = dir.path().join("first-chunk");
+    let mut child = client("stream")
+        .env("FIRST_CHUNK_ACK", &ack)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0; 6];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    assert_eq!(&first, b"first ");
+    std::fs::write(ack, []).unwrap();
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"first second");
+    assert_eq!(output.stdout, b"second");
+}
+
+#[test]
+fn modern_agent_content_without_stop_reason_is_not_a_completed_turn() {
+    let output = run("partial");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing ACP stopReason"));
 }
 
 #[test]
