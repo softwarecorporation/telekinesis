@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import subprocess
@@ -42,12 +43,16 @@ MARKER = "fixture-content-7402"
 
 
 def verified_reads(results, arm):
-    if len(results) != 2 or MARKER not in results[0]:
+    if len(results) != 2 or not all(isinstance(r, str) for r in results):
+        return False
+    tag, _, body = results[0].partition("\n")
+    if not re.fullmatch(r"\[probe\.txt#[0-9a-f]{16}\]", tag) or MARKER not in body:
         return False
     if arm == 0:
-        return MARKER in results[1]
-    return MARKER not in results[1] and any(
-        word in results[1].lower() for word in ("unchanged", "elided", "duplicate", "already read", "identical")
+        return results[1] == results[0]
+    return results[1] == (
+        f"{tag}\nUnchanged since previous read of this range. "
+        "Repeat or use force=true to show content again."
     )
 
 

@@ -18,11 +18,16 @@ class FeedbackTests(unittest.TestCase):
                 self.assertIsNone(feedback_worker.metrics(usage).get(field))
 
     def test_preflight_checks_tool_results_not_just_settings(self):
-        text = feedback_worker.MARKER
+        tag = "[probe.txt#8525f686b028fa74]\n"
+        text = tag + feedback_worker.MARKER
+        notice = tag + "Unchanged since previous read of this range. Repeat or use force=true to show content again."
         for arm in (0, 1):
             self.assertEqual(feedback_worker.verified_reads([text, text], arm), arm == 0)
-            self.assertEqual(feedback_worker.verified_reads([text, "unchanged"], arm), arm == 1)
-            self.assertFalse(feedback_worker.verified_reads([text, "read error"], arm))
+            self.assertEqual(feedback_worker.verified_reads([text, notice], arm), arm == 1)
+            for invalid in ("error: duplicate tool call rejected", "unchanged", "read error",
+                            notice.replace("8525", "aaaa"), "error: " + notice):
+                with self.subTest(arm=arm, invalid=invalid):
+                    self.assertFalse(feedback_worker.verified_reads([text, invalid], arm))
 
     @patch("feedback.container", side_effect=[True, False])
     def test_no_live_trial_until_both_probes_pass(self, container):
