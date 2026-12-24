@@ -74,7 +74,7 @@ pub(crate) async fn discover_mcp_tools() -> (Vec<McpToolSpec>, Vec<String>) {
     (specs, errors)
 }
 
-pub(crate) fn register_mcp_tools(tools: &mut ToolRegistry, specs: &[McpToolSpec]) {
+pub(crate) fn register_mcp_tools(tools: &ToolRegistry, specs: &[McpToolSpec]) {
     for spec in specs {
         let client = spec.client.clone();
         let remote_name = spec.remote_name.clone();

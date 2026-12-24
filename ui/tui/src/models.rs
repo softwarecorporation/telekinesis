@@ -7,7 +7,17 @@ use crate::opencode_go;
 use crate::provider_catalog;
 use crate::providers::{ZAI_DEFAULT_MODEL, ZAI_MODELS};
 
+pub(crate) mod roles;
+
 pub(crate) const GPT_5_CONTEXT_WINDOW: usize = 1_050_000;
+
+// Verified against models.dev/api.json, 2026-12-15. Live account listings
+// remain authoritative for availability and can replace this fallback metadata.
+const DEFAULT_OPENAI_MODELS: [&str; 3] = [
+    crate::model_mode::DEFAULT_MAIN_MODEL,
+    crate::model_mode::DEFAULT_ORACLE_MODEL,
+    crate::model_mode::DEFAULT_SUBAGENT_MODEL,
+];
 
 /// pi 0.83.0 `openai-codex.json` — models beyond rs_ai_oauth's
 /// `CHATGPT_CODEX_MODELS`, completing the exact ChatGPT Codex catalog:
@@ -82,6 +92,7 @@ pub(crate) fn offline_codex_models() -> impl Iterator<Item = &'static str> {
     rs_ai_oauth::codex::CHATGPT_CODEX_MODELS
         .iter()
         .chain(PI_CODEX_GPT56.iter())
+        .chain(DEFAULT_OPENAI_MODELS.iter())
         .copied()
         .filter(|id| !CODEX_UNSUPPORTED_ON_CHATGPT.contains(id))
 }
@@ -142,6 +153,9 @@ pub(crate) const PI_OPENAI_GPT5: [&str; 21] = [
 ];
 
 pub(crate) fn context_window_for_model(model: &str) -> usize {
+    if DEFAULT_OPENAI_MODELS.contains(&model.rsplit('/').next().unwrap_or(model)) {
+        return 1_050_000;
+    }
     // pi 0.83.0 context windows for models outside rx4's registry; newer
     // models synced from the models.dev snapshot (2026-08).
     if model.starts_with("gpt-5.5") || model.starts_with("gpt-5.6") {
@@ -209,6 +223,14 @@ fn context_from_family(lower: &str) -> usize {
 }
 
 pub(crate) fn host_model_info(provider: &str, id: &str) -> ModelInfo {
+    if DEFAULT_OPENAI_MODELS.contains(&id.rsplit('/').next().unwrap_or(id)) {
+        let mut info = ModelInfo::new(provider, id, 1_050_000, 128_000);
+        info.supports_tools = true;
+        info.supports_vision = true;
+        info.supports_reasoning = true;
+        info.supports_reasoning_effort = true;
+        return info;
+    }
     let mut info = ModelInfo::new(provider, id, context_window_for_model(id), 8_192);
     info.supports_tools = true;
     info.supports_reasoning = id.contains("reason")
@@ -294,7 +316,7 @@ fn models_client() -> Option<reqwest::Client> {
 
 /// Fetch one provider's live `/models` listing. A provider that fails, times
 /// out, or answers in an unexpected shape contributes nothing.
-pub(crate) async fn fetch_live_models(target: LiveModelsTarget) -> (String, Vec<ModelInfo>) {
+async fn live_entries(target: LiveModelsTarget) -> (String, Vec<serde_json::Value>) {
     let LiveModelsTarget {
         provider,
         url,
@@ -332,6 +354,11 @@ pub(crate) async fn fetch_live_models(target: LiveModelsTarget) -> (String, Vec<
     .ok()
     .flatten()
     .unwrap_or_default();
+    (provider, entries)
+}
+
+pub(crate) async fn fetch_live_models(target: LiveModelsTarget) -> (String, Vec<ModelInfo>) {
+    let (provider, entries) = live_entries(target).await;
     let known: Vec<_> = entries
         .iter()
         .filter_map(|entry| Some((provider.clone(), entry.get("id")?.as_str()?.to_string())))
@@ -571,6 +598,8 @@ const MODELS_DEV_STALE: u64 = 7 * 24 * MODELS_DEV_TTL;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct ModelsDevModel {
+    #[serde(default)]
+    output_price: Option<f64>,
     #[serde(default = "default_callable_text")]
     callable_text: bool,
     #[serde(default)]
@@ -706,6 +735,22 @@ struct ModelsDevCache {
     provider: ModelsDevProvider,
 }
 
+fn read_public_cache(provider: &str) -> Option<ModelsDevCache> {
+    let path = dirs::cache_dir()?
+        .join("telekinesis/models-dev-source-v2")
+        .join(format!("{provider}.json"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    read_snapshot(&path, now)
+}
+
+fn read_snapshot(path: &std::path::Path, now: u64) -> Option<ModelsDevCache> {
+    let cache: ModelsDevCache = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (now.checked_sub(cache.fetched_at)? <= MODELS_DEV_STALE).then_some(cache)
+}
+
 async fn cached_models_dev_provider(provider: &str) -> Option<ModelsDevProvider> {
     let client = models_client()?;
     let cache_dir = dirs::cache_dir().map(|dir| dir.join("telekinesis/models-dev-source-v2"));
@@ -746,11 +791,7 @@ where
         return None;
     }
     let path = cache_dir.map(|dir| dir.join(format!("{provider}.json")));
-    let cached = path
-        .as_ref()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<ModelsDevCache>(&bytes).ok())
-        .filter(|cache| cache.fetched_at <= now && now - cache.fetched_at <= MODELS_DEV_STALE);
+    let cached = path.as_deref().and_then(|path| read_snapshot(path, now));
     if cached
         .as_ref()
         .is_some_and(|cache| now - cache.fetched_at < MODELS_DEV_TTL)
@@ -905,6 +946,14 @@ fn merge_models_dev(base: &mut toml::Value, child: &toml::Value) {
 
 fn source_model_metadata(value: &toml::Value) -> Option<ModelsDevModel> {
     let mut model: ModelsDevModel = value.clone().try_into().ok()?;
+    model.output_price = value
+        .get("cost")
+        .and_then(|cost| cost.get("text")?.get("output")?.get("price"))
+        .and_then(|price| {
+            price
+                .as_float()
+                .or_else(|| price.as_integer().map(|n| n as f64))
+        });
     model.callable_text = value
         .get("type")
         .and_then(toml::Value::as_str)
@@ -1050,7 +1099,7 @@ pub(crate) fn initial_model_registry(providers: &[(ConfiguredProvider, String)])
             }
         }
         if provider.id == "openai" {
-            for id in PI_OPENAI_GPT5 {
+            for id in PI_OPENAI_GPT5.into_iter().chain(DEFAULT_OPENAI_MODELS) {
                 registry.register(host_model_info(&provider.id, id));
             }
         }
@@ -1729,6 +1778,13 @@ tools = { supported = true }
         assert!(!ids.contains(&"gpt-5.3-codex-spark"));
         assert!(ids.contains(&"gpt-5.5"));
         assert!(ids.contains(&"gpt-5.6-luna"));
+        for id in DEFAULT_OPENAI_MODELS {
+            assert!(ids.contains(&id));
+            let info = host_model_info("openai", id);
+            assert_eq!(info.context_window, 1_050_000);
+            assert_eq!(info.max_output_tokens, 128_000);
+            assert!(info.supports_reasoning_effort && info.supports_vision && info.supports_tools);
+        }
     }
 
     #[test]
