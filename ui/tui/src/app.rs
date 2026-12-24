@@ -1184,6 +1184,18 @@ impl App {
         self.auto_scroll = self.scroll_offset == max_offset;
     }
 
+    fn running_subagents(&self) -> impl Iterator<Item = rx4::subagent::SubagentHandle> + '_ {
+        self.subagent_manager
+            .iter()
+            .flat_map(|manager| manager.lock().list())
+            .filter(|handle| {
+                matches!(
+                    handle.status(),
+                    SubagentStatus::Pending | SubagentStatus::Running
+                )
+            })
+    }
+
     pub(crate) fn inline_height(&self, width: u16, terminal_height: u16) -> u16 {
         use crepuscularity_tui::ratatui::widgets::{Paragraph, Wrap};
         #[cfg(feature = "pi-compat")]
@@ -1213,6 +1225,8 @@ impl App {
             .sum();
         let rows = 2
             + live
+            + usize::from(self.show_header)
+            + self.running_subagents().take(1).count()
             + if self.permission_prompt { 3 } else { 0 }
             + if self.busy { 1 } else { 0 }
             + if !self.todos.items.is_empty() { 2 } else { 0 }
@@ -1250,7 +1264,7 @@ impl App {
         );
         let compact = height < 12;
         tpl.set("compact", compact);
-        tpl.set("show_header", self.show_header && !compact);
+        tpl.set("show_header", self.show_header && height >= 3);
         let prefix = if self.selecting_model { 9 } else { 3 };
         let available = usize::from(width.saturating_sub(prefix)).max(1);
         let byte = self.cursor_byte();
@@ -1512,27 +1526,13 @@ impl App {
         tpl.set("context_window", format_tokens(self.context_window));
         tpl.set("context_color", context_color(self.context_pct));
         let running_subagents = self
-            .subagent_manager
-            .as_ref()
-            .map(|manager| {
-                let manager = manager.lock();
-                manager
-                    .list()
-                    .iter()
-                    .filter(|handle| {
-                        matches!(
-                            handle.status(),
-                            SubagentStatus::Pending | SubagentStatus::Running
-                        )
-                    })
-                    .map(|handle| {
-                        let mut subagent = TemplateContext::new();
-                        subagent.set("name", handle.name().to_string());
-                        subagent
-                    })
-                    .collect::<Vec<_>>()
+            .running_subagents()
+            .map(|handle| {
+                let mut subagent = TemplateContext::new();
+                subagent.set("name", handle.name().to_string());
+                subagent
             })
-            .unwrap_or_default();
+            .collect::<Vec<_>>();
         tpl.set("has_running_subagents", !running_subagents.is_empty());
         tpl.set("running_subagents", TemplateValue::List(running_subagents));
         tpl.set("has_todos", !self.todos.items.is_empty());
@@ -5303,6 +5303,53 @@ mod tests {
         assert!(
             report.contains("? run the tests — needs verification"),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn inline_height_shows_idle_header_without_hiding_prompt() {
+        let mut app = App::new();
+        app.show_header = true;
+        let mut template = load_template(None).unwrap();
+        for (available, visible) in [(24, true), (2, false)] {
+            let height = app.inline_height(80, available);
+            assert_eq!(height, available.min(3));
+            app.prepare_frame(&mut template, 80, height);
+            assert_eq!(template.context().get_bool("show_header"), visible);
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_height_keeps_pending_subagent_visible_while_idle() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+        use parking_lot::Mutex as ParkingMutex;
+        use rx4::subagent::SubagentManager;
+
+        let mut app = App::new();
+        let mut manager = SubagentManager::new().with_provider(provider("test").client);
+        let workspace = tempfile::tempdir().unwrap();
+        manager
+            .spawn_background(
+                rx4::subagent::SubagentConfig {
+                    name: "worker".into(),
+                    ..Default::default()
+                },
+                "work",
+                workspace.path(),
+            )
+            .unwrap();
+        app.subagent_manager = Some(Arc::new(ParkingMutex::new(manager)));
+        let height = app.inline_height(80, 24);
+        assert_eq!(height, 3);
+        let mut template = load_template(None).unwrap();
+        app.prepare_frame(&mut template, 80, height);
+        let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+        terminal
+            .draw(|frame| template.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer().cell((0, 2)).unwrap().symbol(),
+            "↳"
         );
     }
 

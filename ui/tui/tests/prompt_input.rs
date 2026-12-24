@@ -48,3 +48,78 @@ fn mixed_prompts_report_json_failure() {
         );
     }
 }
+
+#[test]
+fn json_usage_errors_replace_help_but_keep_exit_code() {
+    for args in [&["exec", "--json", "-", "hello"][..], &["--bad", "--json"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim(),
+            format!("error: {}", result["error"].as_str().unwrap())
+        );
+    }
+}
+
+#[test]
+fn version_flags_after_separator_are_literal_prompt_words() {
+    for flag in ["--version", "-v"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .args(["--json", "-", "--", flag])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(error["error"].as_str().unwrap().contains("Use - alone"));
+    }
+}
+
+#[test]
+fn literal_json_keeps_plain_usage_error() {
+    for args in [
+        ["exec", "-", "--", "--json"],
+        ["exec", "--model", "--json", "--bad"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.starts_with(b"telekinesis (tk)"));
+    }
+}
+
+#[test]
+fn json_reports_model_mode_initialization_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".telekinesis");
+    std::fs::create_dir(&config).unwrap();
+    let prefs = serde_json::json!({"plugins": {"model_mode": {
+        "enabled": true,
+        "main": {"provider": "missing-test-provider", "model": "test"}
+    }}});
+    std::fs::write(config.join("prefs.json"), prefs.to_string()).unwrap();
+    for args in [&["exec", "--json", "hello"][..], &["--json", "hello"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .env_clear()
+            .env("HOME", home.path())
+            .current_dir(home.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "ok": false, "text": "", "usage": null,
+                "error": "model_mode.main: provider missing-test-provider is not configured"
+            })
+        );
+    }
+}

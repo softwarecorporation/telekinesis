@@ -149,7 +149,7 @@ pub fn parse_command(args: &[String], interactive: bool) -> Result<Command, Stri
             }
         }
         Some("--help") | Some("-h") => Ok(Command::Help),
-        Some("--version") => Ok(Command::Version),
+        Some("--version" | "-v") => Ok(Command::Version),
         _ if interactive
             && rest.iter().all(|arg| {
                 is_continue_arg(arg) || matches!(arg.as_str(), "--yolo" | "--no-yolo")
@@ -266,16 +266,51 @@ pub fn print_help() {
     println!("  Home/End     Jump to top/bottom of chat");
 }
 
+// A usage error can occur before the parser reaches --json.
+fn requests_exec_json(args: &[String]) -> bool {
+    if args.first().is_some_and(|arg| arg == "acp") {
+        return false;
+    }
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => break,
+            "--json" => return true,
+            "--effort"
+            | "--thinking"
+            | "--model"
+            | "--provider"
+            | "--cwd"
+            | "--smol-model"
+            | "--investigate-model" => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn needs_interactive_host(
+    exec: &ExecArgs,
+    cloud_configured: bool,
+    tool: Result<String, std::env::VarError>,
+    plan: Result<String, std::env::VarError>,
+) -> bool {
+    // Help and explicit JSON output aren't presentation choices for the model.
+    !exec.help
+        && !exec.json
+        && (cloud_configured
+            || exec.no_yolo
+            || !crate::channel_approver::bypass_from_env(tool)
+            || !matches!(
+                plan.as_deref(),
+                Err(std::env::VarError::NotPresent) | Ok("off" | "disabled" | "bypass")
+            ))
+}
+
 pub fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if args
-        .iter()
-        .take_while(|a| a.as_str() != "--")
-        .any(|a| a == "--version")
-    {
-        println!("tk {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     match parse_command(&args, interactive) {
         Ok(Command::Login { provider }) => run_login(provider.as_deref()),
@@ -288,7 +323,19 @@ pub fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Ok(Command::Exec(exec) | Command::Headless(exec)) => run_exec(exec),
-        Ok(Command::Auto(exec)) => crate::auto::run_auto(exec),
+        Ok(Command::Auto(mut exec))
+            if needs_interactive_host(
+                &exec,
+                crate::exec::cloud_target().is_some(),
+                std::env::var("TK_TOOL_APPROVAL"),
+                std::env::var("TK_PLAN_APPROVAL"),
+            ) =>
+        {
+            exec.provider = crate::exec::requested_provider(exec.provider.as_deref());
+            crate::tui::run_tui_prompt(exec)
+        }
+        Ok(Command::Auto(exec)) => crate::models::EXEC_LISTING
+            .sync_scope(Default::default(), || crate::auto::run_auto(exec)),
         #[cfg(feature = "acp")]
         Ok(Command::Acp(acp)) => run_acp(acp),
         Ok(Command::Tui {
@@ -297,7 +344,11 @@ pub fn run() -> anyhow::Result<()> {
         }) => run_tui(continue_session, approval_bypass),
         Err(message) => {
             eprintln!("error: {message}");
-            print_help();
+            if requests_exec_json(&args[1..]) {
+                crate::exec::print_json_failure(&message, None);
+            } else {
+                print_help();
+            }
             std::process::exit(2);
         }
     }
@@ -499,6 +550,64 @@ mod tests {
         ] {
             assert!(parse_command(&args(&flags), true).is_err());
         }
+    }
+
+    #[test]
+    fn cloud_configuration_prevents_automatic_presentation_but_not_explicit_exec() {
+        use std::env::VarError::NotPresent;
+        let exec = parse_implicit_args(&["hello".into()]).unwrap();
+        assert!(needs_interactive_host(
+            &exec,
+            true,
+            Err(NotPresent),
+            Err(NotPresent)
+        ));
+        assert!(matches!(
+            parse_command(&args(&["exec", "hello"]), true),
+            Ok(Command::Exec(_))
+        ));
+    }
+
+    #[test]
+    fn approval_gates_precede_automatic_presentation() {
+        use std::env::VarError::{NotPresent, NotUnicode};
+        let mut exec = parse_implicit_args(&["hello".into()]).unwrap();
+        assert!(!needs_interactive_host(
+            &exec,
+            false,
+            Err(NotPresent),
+            Err(NotPresent)
+        ));
+        for plan in ["off", "disabled", "bypass"] {
+            assert!(!needs_interactive_host(
+                &exec,
+                false,
+                Ok(" BYPASS ".into()),
+                Ok(plan.into())
+            ));
+        }
+        for value in [
+            Ok("ask".into()),
+            Ok("on".into()),
+            Ok("".into()),
+            Ok("invalid".into()),
+            Err(NotUnicode(Default::default())),
+        ] {
+            assert!(needs_interactive_host(
+                &exec,
+                false,
+                value.clone(),
+                Err(NotPresent)
+            ));
+            assert!(needs_interactive_host(&exec, false, Err(NotPresent), value));
+        }
+        exec.no_yolo = true;
+        assert!(needs_interactive_host(
+            &exec,
+            false,
+            Ok("bypass".into()),
+            Err(NotPresent)
+        ));
     }
 
     #[test]
