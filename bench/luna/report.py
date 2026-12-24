@@ -61,7 +61,11 @@ def index(rows):
             if (binaries.setdefault(key[0], row['binary']) != row['binary']
                     or fixtures.setdefault(key[1], fixture) != fixture):
                 raise ValueError(f'inconsistent binary or fixture: {key}')
-        if (key in trials or key[0] not in ALL or not 1 <= key[2] <= 5 or row['model'] != MODEL
+        if (key in trials or key[0] not in ALL or row['model'] != MODEL
+                or type(key[2]) is not int or not 1 <= key[2] <= 5
+                or any(type(row[k]) is not int or row[k] < 0
+                       for k in ('calls', 'input', 'output', 'cached', 'attempted') if k in row)
+                or row.get('attempted', row['calls']) < row['calls']
                 or type(row['passed']) is not bool or not 0 < row['calls'] <= 50
                 or not 0 <= row['cached'] <= row['input'] or min(row['wall_s'], row['peak_bytes']) <= 0):
             raise ValueError(f'invalid or duplicate observation: {key}')

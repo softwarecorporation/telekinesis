@@ -12,7 +12,7 @@ stdio.
 
 ## Speed, memory and accuracy
 
-The tk 0.6.32 candidate passed **79/120 attempts**, up from 73/120 for
+The [tk 0.6.32 candidate](https://github.com/softwarecorporation/telekinesis/commit/ff7611ee7109a1ec6e5c9dbd9309eda62c783c69) passed **79/120 attempts**, up from 73/120 for
 0.6.31. We ran [Pikachu’s 24 tasks](https://github.com/govijr/Pikachu/tree/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash)
 five times per CLI with GPT-6 Luna, reasoning off and a 50-request limit.
 These are our Linux ARM64 runs with adapted offline graders. Pikachu’s
@@ -26,7 +26,8 @@ original report used a different model and setup.
 | [Crush](https://github.com/charmbracelet/crush) | 76/120 | 14/24 | 11.52 s | 41.92 MiB | 7 |
 
 Wall time includes inference and tools on the 65 task/repeat pairs where
-all four passed and exited cleanly in time. Memory covers the agent container
+all four passed and exited cleanly in time. **All 65 were local tasks.**
+Memory covers the agent container
 and its children. Memory and requests include failures. The candidate ran
 later, without release PGO. Host load and caching varied. Five repeats on
 the same tasks cannot establish a winner from a one-pass gap.

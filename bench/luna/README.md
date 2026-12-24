@@ -46,6 +46,7 @@ them as part of an offline dry-run check.
 
    ```sh
    rustup target add aarch64-unknown-linux-gnu
+   git fetch https://github.com/softwarecorporation/telekinesis.git refs/pull/66/head
    git worktree add --detach .amp/in/luna/source ff7611ee7109a1ec6e5c9dbd9309eda62c783c69
    (cd .amp/in/luna/source/ui/tui && cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.36)
    install -m 755 .amp/in/luna/source/ui/tui/target/aarch64-unknown-linux-gnu/release/tk .amp/in/luna/bin/candidate
@@ -260,7 +261,9 @@ python3 -B bench/luna/report.py --batches luna_core_v1 luna_local_v1 \
 
 The exporter cross-checks each trial's call count, token totals, and successful
 provider statuses against the read-only ledger. It rejects duplicate observation
-keys and invalid rows. `--write` creates a new file and refuses to overwrite one.
+keys and checks repeat numbers, request counts and token ranges. `--write`
+creates a new file and refuses to overwrite one. For DeepSWE, `empty_patch`
+means the committed diff was empty. One early grade lacked a patch hash.
 It exports selected measurement fields, not transcripts. With no `--batches`,
 the reporter reads `bench/luna/results.jsonl`.
 
