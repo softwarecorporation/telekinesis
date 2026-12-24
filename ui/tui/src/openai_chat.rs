@@ -238,8 +238,20 @@ async fn pump_chat_sse<S, T, E>(
     let mut buffer = Vec::new();
     let mut state = ChatStreamState::default();
     loop {
-        let next = match tokio::time::timeout(idle_timeout, byte_stream.next()).await {
+        let wait = state.trailer_deadline.map_or(idle_timeout, |deadline| {
+            deadline.saturating_duration_since(tokio::time::Instant::now())
+        });
+        // An always-ready stream can win even an expired Tokio timeout.
+        if wait.is_zero() && state.trailer_deadline.is_some() {
+            state.finish(&tx);
+            return;
+        }
+        let next = match tokio::time::timeout(wait, byte_stream.next()).await {
             Ok(next) => next,
+            Err(_) if state.trailer_deadline.is_some() => {
+                state.finish(&tx);
+                return;
+            }
             Err(_) => {
                 let _ = tx.send(Err(ProviderError::Stream(format!(
                     "chat stream idle for {}s; connection presumed dead",
@@ -342,6 +354,7 @@ pub(crate) fn chat_request_body(
 #[derive(Default)]
 struct ChatStreamState {
     calls: BTreeMap<usize, ToolCall>,
+    trailer_deadline: Option<tokio::time::Instant>,
 }
 
 impl ChatStreamState {
@@ -384,7 +397,14 @@ fn handle_chat_sse_block(
     if let Some(usage) = event.get("usage").and_then(parse_token_usage) {
         let _ = tx.send(Ok(StreamEvent::Usage(usage)));
     }
-    let delta = &event["choices"][0]["delta"];
+    let choice = &event["choices"][0];
+    // Allow a late usage trailer, but never extend the window on keepalives.
+    if choice["finish_reason"].is_string() {
+        state
+            .trailer_deadline
+            .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(500));
+    }
+    let delta = &choice["delta"];
     if let Some(content) = delta.get("content").and_then(Value::as_str) {
         if !content.is_empty() {
             let _ = tx.send(Ok(StreamEvent::Delta(content.to_string())));
@@ -458,6 +478,43 @@ mod tests {
             }
             other => panic!("expected stream idle error, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn finish_reason_completes_on_silent_connection() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let chunks = stream::iter([Ok::<_, std::io::Error>(
+            "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+        )])
+        .chain(stream::pending());
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            pump_chat_sse(chunks, tx, Duration::from_secs(120)),
+        )
+        .await
+        .expect("finish must not wait for the idle timeout");
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn finish_reason_keepalives_cannot_delay_tool_calls_indefinitely() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let finish = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"ls\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n";
+        let keepalives = stream::repeat_with(|| ()).then(|_| async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok(": ping\n\n")
+        });
+        let chunks = stream::iter([Ok::<_, std::io::Error>(finish)]).chain(Box::pin(keepalives));
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            pump_chat_sse(chunks, tx, Duration::from_secs(120)),
+        )
+        .await
+        .expect("keepalives must not reset the trailer deadline");
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::ToolCall(c)) if c.id == "c1"));
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
