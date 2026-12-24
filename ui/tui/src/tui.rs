@@ -302,8 +302,30 @@ pub(crate) fn restore_agent_session(
     }
     // Provider requests read Rotary's session, not the public message mirror.
     agent.clear_messages();
-    for message in messages {
+    let mut messages = messages.into_iter().peekable();
+    while let Some(message) = messages.next() {
+        if message.role == Role::Tool {
+            continue; // Orphan result without a preceding call batch.
+        }
+        let mut pending: Vec<_> = message
+            .tool_calls
+            .iter()
+            .map(|call| call.id.clone())
+            .collect();
         agent.append_message(message);
+        // Results must follow their own batch, even across earlier resumes.
+        while let Some(result) = messages.next_if(|m| m.role == Role::Tool) {
+            if let Some(index) = pending
+                .iter()
+                .position(|id| Some(id) == result.tool_call_id.as_ref())
+            {
+                pending.remove(index);
+                agent.append_message(result);
+            }
+        }
+        for id in pending {
+            agent.append_message(Message::tool(&id, "Session interrupted; outcome unknown."));
+        }
     }
     // The engine holds todos in memory only; the session is the durable copy.
     agent.set_todo_state(session.todos());
@@ -2042,6 +2064,41 @@ mod tests {
                     "fast: cobalt vault"
                 }));
             }
+        }
+    }
+
+    #[cfg(feature = "pi-compat")]
+    #[test]
+    fn resume_fills_only_missing_tool_results_before_next_turn_and_at_eof() {
+        use rx4::provider::Message;
+
+        let mut session = PiSession::new("/project", "session-model");
+        session.append_message(Role::User, "run the build");
+        for id in ["1", "2"] {
+            session.append(PiEntryType::Custom {
+                extension: pi::TOOL_CALL_EXTENSION.into(),
+                payload: serde_json::json!({"id": id, "name": "bash", "arguments": "{}"}),
+            });
+        }
+        session.append_tool_result("2", "compiled");
+        session.append_message(Role::User, "run the tests");
+        session.append(PiEntryType::Custom {
+            extension: pi::TOOL_CALL_EXTENSION.into(),
+            payload: serde_json::json!({"id": "1", "name": "bash", "arguments": "{}"}),
+        });
+
+        let mut agent = rx4::Agent::new();
+        restore_agent_session(&mut agent, &session).unwrap();
+        agent.append_message(Message::user("continue"));
+        let handle = agent.messages_handle();
+        let messages = handle.read();
+        assert_eq!(messages.len(), 8);
+        assert_eq!(messages[1].tool_calls.len(), 2);
+        assert_eq!(messages[2], Message::tool("2", "compiled"));
+        for index in [3, 6] {
+            assert_eq!(messages[index].tool_call_id.as_deref(), Some("1"));
+            assert!(messages[index].content.contains("interrupted"));
+            assert_eq!(messages[index + 1].role, Role::User);
         }
     }
 
