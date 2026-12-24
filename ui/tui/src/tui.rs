@@ -1803,7 +1803,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(event, AppEvent::Idle));
+        assert!(
+            matches!(&event, AppEvent::Idle { retained_backups } if retained_backups.is_empty())
+        );
         app.handle_event(event);
         app.dispatch_next(&agent, &tx);
         assert_eq!(app.input, "draft");
@@ -1812,6 +1814,40 @@ mod tests {
         assert!(app.input_history.is_empty());
         #[cfg(feature = "pi-compat")]
         assert_eq!(app.session.unwrap().0.message_count(), 0);
+    }
+
+    #[test]
+    fn prompt_exit_reports_each_retained_backup_even_after_failure_or_cancellation() {
+        for (failed, cancelled) in [(false, false), (true, false), (false, true)] {
+            let mut app = App::new();
+            app.busy = true;
+            if failed {
+                app.handle_event(AppEvent::PromptFailed {
+                    prompt: "retry".into(),
+                });
+            } else if cancelled {
+                app.cancel_turn();
+            }
+            let start = app.messages.len();
+            app.handle_event(AppEvent::Idle {
+                retained_backups: vec!["/work/.rx4-one".into(), "/work/.rx4-two\n".into()],
+            });
+            app.handle_event(AppEvent::Idle {
+                retained_backups: vec![],
+            });
+            assert!(!app.busy);
+            let warnings = &app.messages[start..];
+            assert_eq!(warnings.len(), 2);
+            assert!(warnings.iter().all(|message| message.role == "system"));
+            assert_eq!(
+                warnings[0].content,
+                r#"Retained backup (inspect before deleting): "/work/.rx4-one""#
+            );
+            assert_eq!(
+                warnings[1].content,
+                r#"Retained backup (inspect before deleting): "/work/.rx4-two\n""#
+            );
+        }
     }
 
     #[test]
@@ -1829,7 +1865,9 @@ mod tests {
         app.handle_event(AppEvent::PromptFailed {
             prompt: "retry".into(),
         });
-        app.handle_event(AppEvent::Idle);
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
         app.dispatch_next(&agent, &tx);
         assert!(app.queue_paused && !app.busy);
         assert_eq!(app.input, "retry");
@@ -1837,7 +1875,9 @@ mod tests {
         app.mcp_connecting = true;
         app.submit_prompt(&agent, tx.clone());
         assert_eq!(app.pending_mcp_prompt.take().as_deref(), Some("retry"));
-        app.handle_event(AppEvent::Idle);
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
         app.dispatch_next(&agent, &tx);
         assert!(!app.busy);
         handle_slash_command(&mut app, "/queue resume", &agent, &tx);

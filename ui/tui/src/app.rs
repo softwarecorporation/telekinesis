@@ -700,7 +700,13 @@ pub(crate) enum AppEvent {
     },
     #[allow(dead_code)]
     ProvidersReady(Vec<(ConfiguredProvider, String)>),
-    Idle,
+    Idle {
+        retained_backups: Vec<PathBuf>,
+    },
+}
+
+pub(crate) fn backup_warning(path: &std::path::Path) -> String {
+    format!("Retained backup (inspect before deleting): {path:?}")
 }
 
 pub(crate) type PendingPlanApproval = (PlanProposal, tokio::sync::oneshot::Sender<PlanDecision>);
@@ -1738,12 +1744,10 @@ impl App {
             crate::harness::sync_prewalk_model(&mut agent);
             // rx4 resets its token when the prompt starts. A stop received
             // while waiting for the mutex must prevent that start entirely.
-            if stopped.try_recv().is_ok() {
-                let _ = tx.send(AppEvent::Idle);
-                return;
-            }
-            let cancellation = agent.cancellation_handle();
-            let result = {
+            let result = if stopped.try_recv().is_ok() {
+                Err(AgentError::Cancelled)
+            } else {
+                let cancellation = agent.cancellation_handle();
                 let prompt = agent.prompt(&text);
                 tokio::pin!(prompt);
                 tokio::select! {
@@ -1756,13 +1760,17 @@ impl App {
                 }
             };
             crate::harness::sync_prewalk_model(&mut agent);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let retained_backups = agent.take_file_checkpoint_backups();
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let retained_backups = Vec::new();
             drop(agent);
             if let Err(error) = result {
                 if !matches!(error, AgentError::Cancelled) {
                     let _ = tx.send(AppEvent::PromptFailed { prompt: text });
                 }
             }
-            let _ = tx.send(AppEvent::Idle);
+            let _ = tx.send(AppEvent::Idle { retained_backups });
         });
     }
 
@@ -1930,7 +1938,10 @@ impl App {
                     self.reset_model_choice();
                 }
             }
-            AppEvent::Idle => {
+            AppEvent::Idle { retained_backups } => {
+                for path in retained_backups {
+                    push_system_message(self, backup_warning(&path));
+                }
                 self.stop_prompt = None;
                 self.busy = false;
                 // Drain here, not in the worker: Alt+Enter can arrive after
@@ -3726,7 +3737,9 @@ mod tests {
         app.handle_event(AppEvent::Rx4(rx4::agent::Event::PlanDecided {
             decision: PlanDecision::Reject("rejected by user".into()),
         }));
-        app.handle_event(AppEvent::Idle);
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
 
         let agent = Arc::new(Mutex::new(engine));
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
@@ -4231,7 +4244,9 @@ mod tests {
         assert!(!app.permission_prompt);
         assert!(!app.messages[0].is_streaming);
         assert!(app.busy);
-        app.handle_event(super::AppEvent::Idle);
+        app.handle_event(super::AppEvent::Idle {
+            retained_backups: vec![],
+        });
         assert!(!app.busy);
     }
 
@@ -4498,7 +4513,9 @@ mod tests {
             delta: "Hello".into(),
         });
         assert_eq!(app.activity(), "writing");
-        app.handle_event(AppEvent::Idle);
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
         let idle = render(&mut app, 80).join("\n");
         assert!(!idle.contains("writing"));
         assert!(idle.contains("test-model-with-a-long-name · high"));
