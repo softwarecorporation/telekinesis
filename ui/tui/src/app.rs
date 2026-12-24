@@ -1815,14 +1815,26 @@ impl App {
         if self.prefs_enabled {
             save_history(&self.input_history);
         }
-        self.messages.push(ChatMessage {
-            role: "user".to_string(),
-            content: text.to_string(),
-            is_tool: false,
-            tool_name: String::new(),
-            tool_call_id: String::new(),
-            is_streaming: false,
-        });
+        // Rotary opens the next reply before consuming steers. Keep that slot last.
+        let mut index = self.messages.len();
+        if self
+            .messages
+            .last()
+            .is_some_and(|m| m.role == "assistant" && m.is_streaming && m.content.is_empty())
+        {
+            index -= 1;
+        }
+        self.messages.insert(
+            index,
+            ChatMessage {
+                role: "user".to_string(),
+                content: text.to_string(),
+                is_tool: false,
+                tool_name: String::new(),
+                tool_call_id: String::new(),
+                is_streaming: false,
+            },
+        );
         #[cfg(feature = "pi-compat")]
         self.append_session(PiEntryType::Message {
             role: Role::User,
