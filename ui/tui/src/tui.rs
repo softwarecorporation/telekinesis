@@ -1062,7 +1062,8 @@ fn run_tui_with_prompt(
                                 app.submit_prompt(&agent, event_tx.clone());
                             }
                         }
-                        (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
+                        (KeyCode::Char('d'), KeyModifiers::CONTROL) if !app.input.is_empty() => {}
+                        (KeyCode::Char('c' | 'd'), KeyModifiers::CONTROL) => {
                             if app.busy
                                 || (app.providers_connecting && !app.queued_prompts.is_empty())
                             {
@@ -1072,11 +1073,6 @@ fn run_tui_with_prompt(
                                 // a second press (empty input) exits.
                                 app.clear_input();
                             } else {
-                                break;
-                            }
-                        }
-                        (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
-                            if app.input.is_empty() {
                                 break;
                             }
                         }
