@@ -197,9 +197,13 @@ def main():
         finally:
             server.shutdown()
     print(f"1 warmup + {RUNS} interleaved rounds; median [min, max]")
+    # Linux wait4 includes the Python parent's resident set before exec.
+    labels = ("wall ms", "CPU ms")
+    if sys.platform == "darwin":
+        labels += ("peak RSS MiB",)
     for case, rows in samples.items():
         print(f"{case}: POST={CASES[case]} per run")
-        for label, values in zip(("wall ms", "CPU ms", "peak RSS MiB"), zip(*rows)):
+        for label, values in zip(labels, zip(*rows)):
             print(
                 f"  {label:12} {median(values):.2f} [{min(values):.2f}, {max(values):.2f}]"
             )
