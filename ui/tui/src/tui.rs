@@ -25,6 +25,16 @@ use crate::providers::{choose_provider, push_system_message, run_login, setup_pr
 use crate::slash::{clean_search_text, handle_slash_command};
 use crate::tools::discover_mcp_tools;
 
+fn approval_shortcut(app: &App, code: KeyCode, modifiers: KeyModifiers) -> bool {
+    code == KeyCode::Char('~')
+        && matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+        && !app.busy
+        && !app.selecting_model
+        && app.input.is_empty()
+        && app.slash_suggestions.is_empty()
+        && app.file_suggestions.is_empty()
+}
+
 /// Restore terminal input even when initialization, drawing, or event reads fail.
 struct TerminalInputGuard;
 
@@ -97,6 +107,29 @@ pub(crate) fn session_files() -> Vec<PathBuf> {
     files
 }
 
+// Rotary delivers delayed output as a user message for inference, not a prompt.
+pub(crate) fn background_activity(content: &str) -> Option<ChatMessage> {
+    let (header, body) = content
+        .strip_prefix("<background_result call=\"")?
+        .split_once("\">\n")?;
+    let (id, rest) = header.split_once("\" tool=\"")?;
+    let (name, status) = rest.split_once("\" status=\"")?;
+    let failed = match status {
+        "error" => true,
+        "done" => false,
+        _ => return None,
+    };
+    let body = body.strip_suffix("\n</background_result>")?;
+    Some(ChatMessage {
+        role: if failed { "error" } else { "tool" }.into(),
+        content: tool_result_summary(name, body, failed),
+        is_tool: true,
+        tool_name: clean_search_text(name, 60),
+        tool_call_id: id.into(),
+        is_streaming: false,
+    })
+}
+
 #[cfg(feature = "pi-compat")]
 pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
     let mut messages: Vec<ChatMessage> = session
@@ -145,6 +178,7 @@ pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
             _ => None,
         })
         .collect();
+    let mut pending = std::collections::HashSet::new();
     for entry in &session.entries {
         let PiEntryType::Custom { extension, payload } = &entry.entry_type else {
             continue;
@@ -159,16 +193,32 @@ pub(crate) fn restored_chat(session: &PiSession) -> Vec<ChatMessage> {
             .find(|message| message.tool_call_id == id)
         {
             let detail = std::mem::take(&mut message.content);
-            let summary = tool_result_summary(
-                &message.tool_name,
-                payload["content"].as_str().unwrap_or_default(),
-                payload["is_error"].as_bool().unwrap_or(false),
-            );
+            let content = payload["content"].as_str().unwrap_or_default();
+            let failed = payload["is_error"].as_bool().unwrap_or(false);
+            if failed {
+                message.role = "error".into();
+            } else if content.starts_with(BACKGROUND_PREFIX) {
+                pending.insert(id);
+            }
+            let summary = tool_result_summary(&message.tool_name, content, failed);
             message.content = if detail.is_empty() {
                 summary
             } else {
                 format!("{detail} → {summary}")
             };
+        }
+    }
+    for message in &mut messages {
+        if pending.is_empty() {
+            break;
+        }
+        if message.role != "user" {
+            continue;
+        }
+        if let Some(activity) = background_activity(&message.content)
+            .filter(|m| pending.remove(m.tool_call_id.as_str()))
+        {
+            *message = activity;
         }
     }
     messages
@@ -232,7 +282,50 @@ fn restore_agent_session(agent: &mut rx4::Agent, session: &PiSession) -> anyhow:
     Ok(())
 }
 
-pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
+pub(crate) fn run_tui(continue_session: bool, approval_bypass: Option<bool>) -> anyhow::Result<()> {
+    run_tui_with_prompt(continue_session, approval_bypass, None, None)
+}
+
+pub(crate) fn run_follow_up(
+    args: crate::exec::ExecArgs,
+    answer: &str,
+    first: char,
+) -> anyhow::Result<()> {
+    run_tui_with_prompt(
+        false,
+        args.no_yolo.then_some(false),
+        Some(args),
+        Some((answer, first)),
+    )
+}
+
+/// Start the normal interactive session with one already-submitted request.
+pub(crate) fn run_tui_prompt(args: crate::exec::ExecArgs) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        args.prompt
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty()),
+        "empty prompt"
+    );
+    if let Some(dir) = &args.cwd {
+        std::env::set_current_dir(dir)
+            .map_err(|error| anyhow::anyhow!("cannot use --cwd {}: {error}", dir.display()))?;
+    }
+    crate::harness::apply_prewalk_exec_env(
+        args.prewalk,
+        args.smol_model.as_deref(),
+        args.investigate_model.as_deref(),
+    );
+    let approval_bypass = args.no_yolo.then_some(false);
+    run_tui_with_prompt(false, approval_bypass, Some(args), None)
+}
+
+fn run_tui_with_prompt(
+    continue_session: bool,
+    approval_bypass: Option<bool>,
+    prompt_args: Option<crate::exec::ExecArgs>,
+    continuation: Option<(&str, char)>,
+) -> anyhow::Result<()> {
     let mut tpl = load_template(std::env::var_os("TELEKINESIS_TEMPLATE").as_deref())?;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -254,15 +347,12 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
         None
     };
 
-    let discover = rt.spawn(discover_mcp_tools());
+    let mut discover = cfg!(feature = "mcp").then(|| rt.spawn(discover_mcp_tools()));
     let mut providers = setup_providers(&rt);
     if providers.is_empty() {
         run_login(Some(choose_provider()?))?;
         providers = setup_providers(&rt);
     }
-    let (mcp_specs, mcp_errors) = rt
-        .block_on(discover)
-        .map_err(|error| anyhow::anyhow!("MCP discover failed: {error}"))?;
     #[cfg(feature = "pi-compat")]
     let session_dir = pi::pi_sessions_dir(&std::env::current_dir()?);
     #[cfg(feature = "pi-compat")]
@@ -310,11 +400,28 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
     // Persisted preferences are the source of truth for model/scope/effort;
     // they win over the per-session resume so changes stick across restarts.
     let prefs = load_prefs();
-    let model_mode = prefs.plugins.resolve(&providers)?;
+    // Extension registration checks for collisions against the native MCP names.
+    let extensions_enabled = prefs
+        .plugins
+        .pi_extensions
+        .as_ref()
+        .is_some_and(|p| p.enabled);
+    let (mcp_specs, mcp_errors) =
+        if let Some(task) = discover.take_if(|task| extensions_enabled || task.is_finished()) {
+            rt.block_on(task)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+    let mut model_mode = prefs.plugins.resolve(&providers)?;
     let preferred_model = prefs.model.clone().or(resumed_model);
-    let effort = prefs.effort.clone().unwrap_or(resumed_effort.clone());
+    let mut pinned = preferred_model.is_some() || model_mode.main.is_some();
+    let effort = prompt_args
+        .as_ref()
+        .and_then(|args| args.effort.clone())
+        .or_else(|| prefs.effort.clone())
+        .unwrap_or(resumed_effort.clone());
     let initial_registry = initial_model_registry(&providers);
-    let preferred_provider = model_mode
+    let mut preferred_provider = model_mode
         .main
         .as_ref()
         .and_then(|main| {
@@ -330,18 +437,64 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                 preferred_model.as_deref(),
             )
         });
-    let (provider, model) = if let Some(main) = &model_mode.main {
+    let (mut provider, mut model) = if let Some(main) = &model_mode.main {
         (main.provider.client.clone(), main.model.clone())
     } else if let Some(selected) = providers.get(preferred_provider).cloned() {
         (selected.0.client, preferred_model.unwrap_or(selected.1))
     } else {
         anyhow::bail!("Login completed without a usable token");
     };
+    if let Some(args) = &prompt_args {
+        if args.provider.is_some() || args.model.is_some() {
+            // An explicit target overrides the saved main, without saving it.
+            // For an unqualified model, keep the normally selected provider.
+            let inferred = args.model.as_deref().and_then(|model| {
+                crate::provider_catalog::infer_from_model(model)
+                    .map(|spec| spec.id)
+                    .or_else(|| {
+                        initial_registry
+                            .get(model)
+                            .map(|entry| entry.provider.as_str())
+                    })
+            });
+            let provider_id = args
+                .provider
+                .as_deref()
+                .or(inferred)
+                .unwrap_or(&providers[preferred_provider].0.id);
+            let (configured, default_model) = crate::exec::pick_configured_provider(
+                providers.clone(),
+                Some(provider_id),
+                args.model.as_deref(),
+            )
+            .ok_or_else(|| anyhow::anyhow!("provider {provider_id} is not configured"))?;
+            preferred_provider = providers
+                .iter()
+                .position(|(item, _)| item.id == configured.id)
+                .ok_or_else(|| anyhow::anyhow!("selected provider is not configured"))?;
+            model = args
+                .model
+                .as_deref()
+                .map(
+                    |model| match crate::provider_catalog::by_id(&configured.id) {
+                        Some(spec) => crate::provider_catalog::normalize_model(spec, model),
+                        None => model.to_string(),
+                    },
+                )
+                .unwrap_or(default_model);
+            provider = configured.client;
+            pinned = args.model.is_some();
+        }
+    }
+
+    if prefs.plugins.roles_enabled() {
+        model_mode.discover_defaults(&rt, &providers[preferred_provider].0, &mut model, pinned);
+    }
 
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AppEvent>();
 
     let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (mut agent, subagent_manager) = host::build_agent(
+    let (mut agent, subagent_manager) = host::build_session(
         Some(provider.clone()),
         &model,
         &effort,
@@ -367,14 +520,15 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
         .install_extensions(&mut agent, &subagent_manager)?;
     let (approver, approval_rx) = ChannelApprover::pair();
     let approval_mode = approver.mode();
-    let start_in_bypass = crate::channel_approver::bypass_requested(
-        std::env::var("TK_TOOL_APPROVAL").ok().as_deref(),
-    );
+    let start_in_bypass = approval_bypass.unwrap_or_else(|| {
+        crate::channel_approver::bypass_from_env(std::env::var("TK_TOOL_APPROVAL"))
+    });
     agent.set_authorizer(approver.authorizer());
     subagent_manager
         .lock()
         .set_tools(approver.gate_subagent_tools(agent.tools.clone()));
-    agent.set_approver(Arc::new(approver));
+    let approver = Arc::new(approver);
+    agent.set_approver(approver.clone());
 
     // rx4 owns the plan gate and the wait; the TUI only presents the bounded
     // proposal and returns the user's decision. Plan approval is opt-in:
@@ -401,6 +555,8 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
     subscribe_agent_events(&mut agent, event_tx.clone());
 
     let cancellation = agent.cancellation_handle();
+    #[cfg(feature = "mcp")]
+    let tools = agent.tools.clone();
     let agent = Arc::new(Mutex::new(agent));
     #[cfg(feature = "mcp")]
     let mcp_names: Vec<String> = mcp_specs
@@ -424,7 +580,7 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
         .map(|scope| scope.name().to_string())
         .unwrap_or_else(|| "coding".to_string());
     app.mcp_tools = mcp_names;
-    app.mcp_connecting = false;
+    app.mcp_connecting = discover.is_some();
     #[cfg(feature = "pi-compat")]
     {
         let load_status = loaded_session
@@ -475,12 +631,14 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
     app.event_rx = Some(event_rx);
     app.approval_rx = Some(approval_rx);
     app.plan_rx = plan_rx;
+    approval_mode.set_bypass(start_in_bypass);
     app.approval_mode = Some(approval_mode);
-    if start_in_bypass {
-        app.set_tool_approval_bypass(true);
-    }
-    app.subagent_manager = Some(subagent_manager);
+    app.usage = model_mode.usage.clone();
+    app.separate_child_model = model_mode.has_subagent_model();
+    app.subagent_manager = Some(subagent_manager.clone());
     app.prefs_enabled = true;
+    #[cfg(feature = "pi-compat")]
+    let pi_ui = pi_extensions.as_ref().map(|runtime| runtime.enable_ui());
 
     let _rt_guard = rt.enter();
 
@@ -494,11 +652,55 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
     let mut terminal = crepuscularity_tui::ratatui::Terminal::with_options(
         backend,
         crepuscularity_tui::ratatui::TerminalOptions {
-            viewport: crepuscularity_tui::ratatui::Viewport::Inline(12),
+            viewport: crepuscularity_tui::ratatui::Viewport::Inline(2),
         },
     )?;
 
+    // Use the same submission path as Enter, only after the agent, event
+    // subscription, session, approvals, and runtime are ready. It records the
+    // request in the transcript and starts Rotary's existing prompt loop once.
+    if let Some(prompt) = prompt_args.and_then(|args| args.prompt) {
+        if let Some((answer, first)) = continuation {
+            // The exchange is already in terminal scrollback. Seed context without replaying actions.
+            let agent = agent.try_lock()?;
+            for message in [
+                rx4::provider::Message::user(prompt),
+                rx4::provider::Message::assistant(answer),
+            ] {
+                #[cfg(feature = "pi-compat")]
+                app.append_session(PiEntryType::Message {
+                    role: message.role,
+                    content: message.content.clone(),
+                    tool_call_id: None,
+                });
+                agent.append_message(message);
+            }
+            app.insert_at_cursor(&first.to_string());
+        } else {
+            app.input = prompt;
+            app.submit_prompt(&agent, event_tx.clone());
+        }
+    }
+
+    let mut follow_up = None;
     loop {
+        #[cfg(feature = "mcp")]
+        if let Some(task) = discover.take_if(|task| task.is_finished()) {
+            let (specs, errors) = rt.block_on(task)?;
+            if !specs.is_empty() {
+                crate::tools::register_mcp_tools(&tools, &specs);
+                let gated = approver.gate_subagent_tools(tools.clone());
+                subagent_manager.lock().set_tools(gated);
+                app.mcp_tools = specs.into_iter().map(|spec| spec.full_name).collect();
+            }
+            for error in errors {
+                app.handle_event(AppEvent::Error(error));
+            }
+            app.mcp_connecting = false;
+            if let Some(text) = app.pending_mcp_prompt.take() {
+                app.run_prompt(text, &agent, event_tx.clone());
+            }
+        }
         let mut pending = Vec::new();
         if let Some(rx) = app.event_rx.as_mut() {
             while let Ok(event) = rx.try_recv() {
@@ -506,10 +708,57 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
             }
         }
         for event in pending {
+            let idle = matches!(event, AppEvent::Idle);
+            if matches!(event, AppEvent::PromptFailed { .. }) || app.cancellation_requested {
+                follow_up = None;
+            }
             app.handle_event(event);
+            if idle
+                && follow_up
+                    .take()
+                    .is_some_and(|draft: String| draft == app.input)
+            {
+                app.submit_prompt(&agent, event_tx.clone());
+            }
         }
         app.poll_pending_plan_approvals();
         app.poll_pending_approvals();
+        #[cfg(feature = "pi-compat")]
+        {
+            crate::slash::poll_extension_command(&mut app, &agent, &event_tx);
+            if app
+                .pi_dialog
+                .as_ref()
+                .is_some_and(|dialog| std::time::Instant::now() >= dialog.deadline)
+            {
+                app.pi_dialog = None;
+                push_system_message(
+                    &mut app,
+                    "Pi dialog timed out; extension runtime fails closed.",
+                );
+            }
+            if app.pi_dialog.is_none() {
+                if let Some(request) = pi_ui.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                    if request.value["kind"] == "notify" {
+                        push_system_message(
+                            &mut app,
+                            format!(
+                                "Pi: {}",
+                                crate::slash::clean_search_text(
+                                    request.value["title"].as_str().unwrap_or(""),
+                                    600
+                                )
+                            ),
+                        );
+                        let _ = request.respond.send(serde_json::Value::Null);
+                    } else {
+                        app.pi_dialog_input.clear();
+                        app.pi_dialog_choice = 0;
+                        app.pi_dialog = Some(request);
+                    }
+                }
+            }
+        }
         app.refresh_branch();
         app.maybe_run_file_search(event_tx.clone());
 
@@ -524,7 +773,26 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
             })?;
         }
 
-        app.prepare_frame(&mut tpl, width, size.height.min(12));
+        let height = app.inline_height(width, size.height);
+        if terminal.get_frame().area().height != height {
+            let origin = terminal.get_frame().area().y;
+            terminal.clear()?;
+            terminal.set_cursor_position((0, origin))?;
+            terminal = crepuscularity_tui::ratatui::Terminal::with_options(
+                CrosstermBackend::new(std::io::stdout()),
+                crepuscularity_tui::ratatui::TerminalOptions {
+                    viewport: crepuscularity_tui::ratatui::Viewport::Inline(height),
+                },
+            )?;
+        }
+        app.prepare_frame(&mut tpl, width, height);
+        if let Some(draft) = &follow_up {
+            if draft == &app.input {
+                tpl.set("activity", "follow-up queued");
+            } else {
+                follow_up = None;
+            }
+        }
         terminal.draw(|f| {
             if let Err(e) = tpl.draw_if_changed(f, f.area()) {
                 use crepuscularity_tui::ratatui::style::Style;
@@ -538,6 +806,21 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
         if crossterm::event::poll(std::time::Duration::from_millis(100))? {
             match crossterm::event::read()? {
                 Event::Paste(pasted) => {
+                    #[cfg(feature = "pi-compat")]
+                    if app.pi_dialog.is_some() || app.pi_command.is_some() {
+                        if app
+                            .pi_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.value["kind"] == "input")
+                        {
+                            app.pi_dialog_input.extend(
+                                pasted.chars().filter(|c| !c.is_control()).take(
+                                    4000usize.saturating_sub(app.pi_dialog_input.chars().count()),
+                                ),
+                            );
+                        }
+                        continue;
+                    }
                     if app.apikey.input_open {
                         app.apikey.paste(&pasted);
                     } else {
@@ -550,6 +833,78 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                 Event::Key(key) => {
                     if key.kind != KeyEventKind::Press {
                         continue;
+                    }
+                    #[cfg(feature = "pi-compat")]
+                    {
+                        let cancel = key.code == KeyCode::Char('c')
+                            && key.modifiers.contains(KeyModifiers::CONTROL);
+                        if cancel && app.pi_dialog.is_some() && app.pi_command.is_none() {
+                            let _ = app
+                                .pi_dialog
+                                .take()
+                                .unwrap()
+                                .respond
+                                .send(serde_json::Value::Null);
+                            app.cancel_turn();
+                            continue;
+                        }
+                        if app.pi_dialog.is_some() && !cancel {
+                            let dialog = app.pi_dialog.as_ref().unwrap();
+                            let kind = dialog.value["kind"].as_str().unwrap_or("");
+                            let mut answer = None;
+                            match key.code {
+                                KeyCode::Esc => answer = Some(serde_json::Value::Null),
+                                KeyCode::Char('y' | 'Y') if kind == "confirm" => {
+                                    answer = Some(serde_json::json!(true))
+                                }
+                                KeyCode::Char('n' | 'N') if kind == "confirm" => {
+                                    answer = Some(serde_json::json!(false))
+                                }
+                                KeyCode::Up if kind == "select" => {
+                                    app.pi_dialog_choice = app.pi_dialog_choice.saturating_sub(1)
+                                }
+                                KeyCode::Down if kind == "select" => {
+                                    app.pi_dialog_choice = (app.pi_dialog_choice + 1).min(
+                                        dialog.value["options"]
+                                            .as_array()
+                                            .map_or(0, |options| options.len().saturating_sub(1)),
+                                    )
+                                }
+                                KeyCode::Enter if kind == "select" => {
+                                    answer =
+                                        Some(dialog.value["options"][app.pi_dialog_choice].clone())
+                                }
+                                KeyCode::Enter if kind == "input" => {
+                                    answer = Some(serde_json::json!(app.pi_dialog_input))
+                                }
+                                KeyCode::Backspace if kind == "input" => {
+                                    app.pi_dialog_input.pop();
+                                }
+                                KeyCode::Char(c)
+                                    if kind == "input"
+                                        && !c.is_control()
+                                        && app.pi_dialog_input.chars().count() < 4000 =>
+                                {
+                                    app.pi_dialog_input.push(c)
+                                }
+                                _ => {}
+                            }
+                            if let Some(answer) = answer {
+                                let _ = app.pi_dialog.take().unwrap().respond.send(answer);
+                            }
+                            continue;
+                        }
+                        if app.pi_command.is_some() {
+                            if cancel || key.code == KeyCode::Esc {
+                                if let Some(runtime) = &pi_extensions {
+                                    runtime.cancel_command();
+                                }
+                                app.pi_command = None;
+                                app.pi_dialog = None;
+                                push_system_message(&mut app, "Pi command cancelled; extension runtime stopped (restart to reload). Permission hooks remain fail-closed.");
+                            }
+                            continue;
+                        }
                     }
                     if app.plan_prompt {
                         match key.code {
@@ -629,12 +984,21 @@ pub(crate) fn run_tui(continue_session: bool) -> anyhow::Result<()> {
                         (KeyCode::Tab, _) if !app.file_suggestions.is_empty() => {
                             app.choose_file();
                         }
-                        (KeyCode::Enter, _) => {
+                        (code, modifiers) if approval_shortcut(&app, code, modifiers) => {
+                            app.set_tool_approval_bypass(!app.tool_approval_bypassed());
+                        }
+                        // Enter typed before the raw-mode handoff arrives as LF (Ctrl+J).
+                        (KeyCode::Enter, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
                             if app.selecting_model {
                                 app.choose_model();
                                 continue;
                             }
                             if app.busy {
+                                if !app.input.trim().is_empty()
+                                    && !app.input.trim_start().starts_with('/')
+                                {
+                                    follow_up = Some(app.input.clone());
+                                }
                                 continue;
                             }
                             // Complete the highlighted suggestion first so
@@ -938,15 +1302,21 @@ pub(crate) fn tool_detail(name: &str, arguments: &str) -> String {
     let key = match name {
         "bash" => "command",
         "grep" | "find" => "pattern",
+        "spawn_agent" if arguments["name"].as_str().is_none() => "prompt",
+        "exec" if arguments["program"].is_string() => "program",
+        "exec" | "todo" => "action",
+        "retrieve_context_artifact" => "query",
         _ => "path",
     };
     arguments
         .get(key)
         .or_else(|| arguments.get("name"))
         .and_then(|value| value.as_str())
-        .map(|value| truncate_args(value, 120))
+        .map(|value| clean_search_text(value.trim(), 120))
         .unwrap_or_default()
 }
+
+const BACKGROUND_PREFIX: &str = "[running in background] ";
 
 pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> String {
     if is_error {
@@ -956,8 +1326,25 @@ pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> 
             .map(|line| truncate_args(line, 120))
             .unwrap_or_else(|| "error".to_string());
     }
-    let count = content.lines().filter(|line| !line.is_empty()).count();
+    if content.starts_with(BACKGROUND_PREFIX) {
+        return "running in background".to_string();
+    }
+    // Rotary appends the retrieval reference as a line after a partial result.
+    let preview = content
+        .rsplit_once("\n…[truncated, ")
+        .filter(|(_, tail)| tail.ends_with(']'));
+    let lines = preview
+        .map_or(content, |(body, _)| body)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .count();
+    let count = if preview.is_some() {
+        format!("{lines}+")
+    } else {
+        lines.to_string()
+    };
     match name {
+        "spawn_agent" => "started".to_string(),
         "read" => format!("{count} lines"),
         "grep" => format!("{count} matches"),
         "find" => format!("{count} files"),
@@ -980,7 +1367,7 @@ pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> 
                     .map(|line| truncate_args(line.trim(), 120))
             })
             .unwrap_or_else(|| "done".to_string()),
-        _ if count == 0 => "done".to_string(),
+        _ if lines <= 1 => "done".to_string(),
         _ => format!("{count} results"),
     }
 }
@@ -988,10 +1375,8 @@ pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> 
 pub(crate) fn tool_color(name: &str) -> crepuscularity_tui::ratatui::style::Color {
     use crepuscularity_tui::ratatui::style::Color;
     match name {
-        "read" | "grep" | "find" | "ls" => Color::Cyan,
         "write" | "edit" => Color::Yellow,
-        "bash" => Color::Magenta,
-        _ => Color::Blue,
+        _ => Color::Rgb(145, 145, 155),
     }
 }
 
@@ -1051,15 +1436,13 @@ fn subscribe_agent_events(
     agent: &mut rx4::Agent,
     tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
-    #[cfg(feature = "pi-compat")]
     let messages = agent.messages_handle();
     agent.subscribe(move |event: &Rx4Event| {
-        #[cfg(feature = "pi-compat")]
         if matches!(event, Rx4Event::BackgroundResultArrived { .. }) {
             // Rotary records this user message immediately before emitting the
             // event. Capture it synchronously, before the engine can advance.
             if let Some(message) = messages.read().last().cloned() {
-                let _ = tx.send(AppEvent::PersistBackgroundMessage(message));
+                let _ = tx.send(AppEvent::BackgroundMessage(message));
             }
         }
         let _ = tx.send(AppEvent::Rx4(event.clone()));
@@ -1072,6 +1455,86 @@ mod tests {
     use crate::models::host_model_info;
     use rx4::provider::OpenAIProvider;
     use rx4::ModelRegistry;
+
+    #[test]
+    fn background_tools_show_work_instead_of_protocol_details() {
+        assert_eq!(tool_result_summary("read", "one\ntwo\n…[truncated, retrieve full output with retrieve_context_artifact reference ctxa-1]", false), "2+ lines");
+        assert_eq!(
+            tool_detail("spawn_agent", r#"{"prompt":"review tests"}"#),
+            "review tests"
+        );
+        assert_eq!(
+            tool_detail(
+                "spawn_agent",
+                r#"{"prompt":"long instructions","name":"reviewer"}"#
+            ),
+            "reviewer"
+        );
+        assert_eq!(
+            tool_result_summary(
+                "bash",
+                "[running in background] bash has not finished yet. Continue with other work",
+                false
+            ),
+            "running in background"
+        );
+        assert_eq!(
+            tool_result_summary("spawn_agent", "quota exceeded", true),
+            "quota exceeded"
+        );
+    }
+
+    #[test]
+    fn prompt_startup_rejects_missing_or_blank_requests_before_initialization() {
+        for prompt in [None, Some(String::new()), Some(" \n\t".to_string())] {
+            let error = run_tui_prompt(crate::exec::ExecArgs {
+                prompt,
+                ..Default::default()
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), "empty prompt");
+        }
+    }
+
+    #[test]
+    fn prompt_startup_reports_invalid_workspace_before_initialization() {
+        // A child of this source file cannot be a working directory.
+        let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/tui.rs/not-a-directory");
+        let error = run_tui_prompt(crate::exec::ExecArgs {
+            prompt: Some("Inspect the project".to_string()),
+            cwd: Some(cwd.clone()),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .starts_with(&format!("cannot use --cwd {}:", cwd.display())));
+    }
+
+    #[test]
+    fn approval_shortcut_accepts_tilde_only_at_an_empty_idle_prompt() {
+        let mut app = App::new();
+        for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            assert!(approval_shortcut(&app, KeyCode::Char('~'), modifiers));
+            app.input = "draft".into();
+            assert!(!approval_shortcut(&app, KeyCode::Char('~'), modifiers));
+            app.input.clear();
+            app.busy = true;
+            assert!(!approval_shortcut(&app, KeyCode::Char('~'), modifiers));
+            app.busy = false;
+            app.selecting_model = true;
+            assert!(!approval_shortcut(&app, KeyCode::Char('~'), modifiers));
+            app.selecting_model = false;
+        }
+        for code in [KeyCode::Tab, KeyCode::BackTab, KeyCode::Char('`')] {
+            assert!(!approval_shortcut(&app, code, KeyModifiers::NONE));
+        }
+        assert!(!approval_shortcut(
+            &app,
+            KeyCode::Char('~'),
+            KeyModifiers::ALT
+        ));
+    }
 
     #[cfg(feature = "pi-compat")]
     #[tokio::test]
@@ -1190,6 +1653,20 @@ mod tests {
                 .save_jsonl(dir.path())
                 .unwrap();
             let loaded = PiSession::load_jsonl(&path).unwrap();
+            for chat in [&app.messages, &restored_chat(&loaded)] {
+                assert!(chat
+                    .iter()
+                    .all(|m| !m.content.contains("<background_result")));
+                assert!(chat
+                    .iter()
+                    .any(|m| m.tool_name == "slow" && m.content == "running in background"));
+                assert!(chat.iter().any(|m| m.tool_name == "slow"
+                    && if is_error {
+                        m.role == "error" && m.content == "oracle failed: cobalt unavailable"
+                    } else {
+                        m.content == "done"
+                    }));
+            }
             assert_eq!(
                 loaded
                     .entries

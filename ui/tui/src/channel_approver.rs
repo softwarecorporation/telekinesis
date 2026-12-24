@@ -17,9 +17,8 @@ pub struct PendingApproval {
     pub respond: SyncSender<Decision>,
 }
 
-/// Whether tool calls wait for a y/n answer (`ask`, the default) or are
-/// auto-approved (`bypass`). Bypass is only entered explicitly: the
-/// `TK_TOOL_APPROVAL=bypass` env var at startup or `/approvals bypass`.
+/// Whether policy-permitted tool calls wait for y/n (`ask`) or are
+/// auto-approved (`bypass`). The interactive host selects its startup mode.
 #[derive(Clone)]
 pub struct ApprovalMode {
     bypass: Arc<AtomicBool>,
@@ -35,15 +34,23 @@ impl ApprovalMode {
     }
 }
 
-/// Startup approval mode from `TK_TOOL_APPROVAL`; anything but an explicit
-/// `bypass` keeps the safe ask default.
+/// Interactive startup defaults to automatic approval. Explicit `ask` and invalid
+/// environment values use Ask; command-line flags take precedence at the caller.
 pub fn bypass_requested(value: Option<&str>) -> bool {
     matches!(
         value
             .map(|value| value.trim().to_ascii_lowercase())
             .as_deref(),
-        Some("bypass")
+        None | Some("bypass")
     )
+}
+
+pub(crate) fn bypass_from_env(value: Result<String, std::env::VarError>) -> bool {
+    match value {
+        Ok(value) => bypass_requested(Some(&value)),
+        Err(std::env::VarError::NotPresent) => bypass_requested(None),
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    }
 }
 
 /// Policy gate that makes ask mode cover every tool call that can change
@@ -367,18 +374,22 @@ mod tests {
         assert_eq!(RUNS.load(Ordering::SeqCst), 2, "bypass runs without asking");
     }
 
+    #[cfg(unix)]
     #[test]
-    fn only_explicit_bypass_env_value_enables_bypass() {
+    fn startup_distinguishes_absent_and_non_unicode_approval() {
+        use std::env::VarError;
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = std::ffi::OsString::from_vec(vec![0xff]);
+        assert!(bypass_from_env(Err(VarError::NotPresent)));
+        assert!(!bypass_from_env(Err(VarError::NotUnicode(invalid))));
+    }
+
+    #[test]
+    fn startup_defaults_to_bypass_and_honors_explicit_ask() {
+        assert!(bypass_requested(None));
         assert!(bypass_requested(Some("bypass")));
         assert!(bypass_requested(Some(" BYPASS ")));
-        for value in [
-            None,
-            Some(""),
-            Some("ask"),
-            Some("1"),
-            Some("yes"),
-            Some("on"),
-        ] {
+        for value in [Some(""), Some("ask"), Some("1"), Some("yes"), Some("on")] {
             assert!(!bypass_requested(value), "{value:?}");
         }
     }

@@ -599,6 +599,16 @@ pub(crate) struct App {
     pub(crate) auto_plan_rx: Option<tokio::sync::mpsc::UnboundedReceiver<PendingPlanApproval>>,
     pub(crate) active_plan: Vec<String>,
     pub(crate) approval_mode: Option<ApprovalMode>,
+    pub(crate) usage: crate::model_mode::UsageLedger,
+    pub(crate) separate_child_model: bool,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_command: Option<crate::slash::PendingExtensionCommand>,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_dialog: Option<crate::pi::extensions::UiRequest>,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_dialog_input: String,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_dialog_choice: usize,
     /// Interactive `/config` menu state.
     pub(crate) config: crate::config_menu::ConfigMenu,
     /// Searchable provider/API-key catalog, distinct from runtime config.
@@ -615,6 +625,7 @@ pub(crate) struct App {
     /// Fully-qualified MCP tool names registered at startup (`mcp__server__tool`).
     pub(crate) mcp_tools: Vec<String>,
     pub(crate) mcp_connecting: bool,
+    pub(crate) pending_mcp_prompt: Option<String>,
     /// True while background provider setup is still connecting; prompts
     /// submitted in this window are queued instead of erroring.
     pub(crate) providers_connecting: bool,
@@ -643,8 +654,7 @@ pub(crate) struct App {
 
 pub(crate) enum AppEvent {
     Rx4(Rx4Event),
-    #[cfg(feature = "pi-compat")]
-    PersistBackgroundMessage(rx4::provider::Message),
+    BackgroundMessage(rx4::provider::Message),
     Error(String),
     PromptFailed {
         prompt: String,
@@ -726,6 +736,16 @@ impl App {
             auto_plan_rx: None,
             active_plan: Vec::new(),
             approval_mode: None,
+            usage: crate::model_mode::UsageLedger::default(),
+            separate_child_model: false,
+            #[cfg(feature = "pi-compat")]
+            pi_command: None,
+            #[cfg(feature = "pi-compat")]
+            pi_dialog: None,
+            #[cfg(feature = "pi-compat")]
+            pi_dialog_input: String::new(),
+            #[cfg(feature = "pi-compat")]
+            pi_dialog_choice: 0,
             config: crate::config_menu::ConfigMenu::default(),
             provider_menu: crate::provider_menu::ProviderMenu::default(),
             login_menu: crate::login_menu::LoginMenu::default(),
@@ -735,6 +755,7 @@ impl App {
             agent_mode: "coding".to_string(),
             mcp_tools: Vec::new(),
             mcp_connecting: false,
+            pending_mcp_prompt: None,
             providers_connecting: false,
             models_refreshing_until: None,
             provider_models: HashMap::new(),
@@ -1069,6 +1090,11 @@ impl App {
         if !self.busy {
             return;
         }
+        if self.pending_mcp_prompt.take().is_some() {
+            self.busy = false;
+            self.cancellation_requested = true;
+            return;
+        }
         if self.permission_prompt {
             self.resolve_permission(false);
         }
@@ -1096,35 +1122,16 @@ impl App {
             .is_some_and(|mode| mode.is_bypass())
     }
 
-    /// Switch the tool gate between ask and bypass. Only explicit requests
-    /// (`TK_TOOL_APPROVAL=bypass`, `/approvals`) call this; the change is
-    /// announced in the transcript and shown in the status line.
+    /// Switch the session's tool gate without adding transcript noise.
     pub(crate) fn set_tool_approval_bypass(&mut self, bypass: bool) {
         let Some(mode) = &self.approval_mode else {
             crate::providers::push_system_message(self, "No tool approval gate in this session.");
             return;
         };
         mode.set_bypass(bypass);
-        crate::providers::push_system_message(
-            self,
-            if bypass {
-                "Tool approval BYPASSED: every tool call now runs without asking. Use /approvals ask to restore y/n prompts."
-            } else {
-                "Tool approval: ask. Each tool call waits for y (allow) or n (deny)."
-            },
-        );
         if bypass && self.permission_prompt {
             self.resolve_permission(true);
         }
-    }
-
-    pub(crate) fn active_provider_id(&self) -> String {
-        if let Some(provider) = self.providers.get(self.provider_choice) {
-            return provider.id.clone();
-        }
-        telekinesis_router::infer_from_model(&self.model)
-            .map(|spec| spec.id.to_string())
-            .unwrap_or_else(|| "unknown".to_string())
     }
 
     pub(crate) fn refresh_cost(&mut self) {
@@ -1177,13 +1184,87 @@ impl App {
         self.auto_scroll = self.scroll_offset == max_offset;
     }
 
+    fn running_subagents(&self) -> impl Iterator<Item = rx4::subagent::SubagentHandle> + '_ {
+        self.subagent_manager
+            .iter()
+            .flat_map(|manager| manager.lock().list())
+            .filter(|handle| {
+                matches!(
+                    handle.status(),
+                    SubagentStatus::Pending | SubagentStatus::Running
+                )
+            })
+    }
+
+    pub(crate) fn inline_height(&self, width: u16, terminal_height: u16) -> u16 {
+        use crepuscularity_tui::ratatui::widgets::{Paragraph, Wrap};
+        #[cfg(feature = "pi-compat")]
+        if self.pi_dialog.is_some() {
+            return terminal_height.clamp(1, 12);
+        }
+        let menu = self.config.open
+            || self.provider_menu.open
+            || self.login_menu.open
+            || self.apikey.open
+            || self.selecting_model
+            || !self.slash_suggestions.is_empty()
+            || !self.file_suggestions.is_empty();
+        if menu || self.plan_prompt {
+            return terminal_height.clamp(1, 12);
+        }
+        let live: usize = self
+            .messages
+            .iter()
+            .map(|message| {
+                Paragraph::new(message.content.clone())
+                    .wrap(Wrap { trim: false })
+                    .line_count(width.max(1))
+                    + usize::from(message.is_tool)
+                    + 1
+            })
+            .sum();
+        let rows = 2
+            + live
+            + usize::from(self.show_header)
+            + self.running_subagents().take(1).count()
+            + if self.permission_prompt { 3 } else { 0 }
+            + if self.busy { 1 } else { 0 }
+            + if !self.todos.items.is_empty() { 2 } else { 0 }
+            + if self.busy && !self.active_plan.is_empty() {
+                2
+            } else {
+                0
+            };
+        (rows.min(usize::from(terminal_height.min(12))) as u16).max(1)
+    }
+
     /// Keep the selected menu row and the edit caret visible in an inline terminal.
     /// The draft itself is never truncated; newlines are shown as return markers.
     pub(crate) fn prepare_frame(&mut self, tpl: &mut Template, width: u16, height: u16) {
         self.update_template(tpl);
+        // Keep context and Ask visible by clipping model details first.
+        let context = format!(
+            "{}%/{}",
+            self.context_pct,
+            format_tokens(self.context_window)
+        );
+        let reserved = Line::raw(context).width()
+            + 2
+            + if self.approval_mode.is_some() && !self.tool_approval_bypassed() {
+                5
+            } else {
+                0
+            };
+        let status = tpl.context().get_str("model_status");
+        tpl.set(
+            "model_status_width",
+            Line::raw(status)
+                .width()
+                .min(usize::from(width).saturating_sub(reserved)) as i64,
+        );
         let compact = height < 12;
         tpl.set("compact", compact);
-        tpl.set("show_header", self.show_header && !compact);
+        tpl.set("show_header", self.show_header && height >= 3);
         let prefix = if self.selecting_model { 9 } else { 3 };
         let available = usize::from(width.saturating_sub(prefix)).max(1);
         let byte = self.cursor_byte();
@@ -1246,12 +1327,50 @@ impl App {
 
     pub(crate) fn update_template(&mut self, tpl: &mut Template) {
         self.refresh_cost();
+        tpl.set("pi_dialog", false);
+        #[cfg(feature = "pi-compat")]
+        if let Some(dialog) = &self.pi_dialog {
+            tpl.set("pi_dialog", true);
+            let title = dialog.value["title"].as_str().unwrap_or("");
+            let message = dialog.value["message"].as_str().unwrap_or("");
+            tpl.set(
+                "pi_dialog_title",
+                crate::slash::clean_search_text(title, 600),
+            );
+            tpl.set(
+                "pi_dialog_message",
+                crate::slash::clean_search_text(message, 600),
+            );
+            let selection = dialog.value["options"]
+                .as_array()
+                .and_then(|options| options.get(self.pi_dialog_choice))
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let text = match dialog.value["kind"].as_str() {
+                Some("select") => format!(
+                    "‹ {} › · ↑/↓ choose · enter accept · esc cancel",
+                    crate::slash::clean_search_text(selection, 600)
+                ),
+                Some("confirm") => "y confirm · n/esc deny".into(),
+                _ => format!("{}▌ · enter accept · esc cancel", self.pi_dialog_input),
+            };
+            tpl.set("pi_dialog_text", text);
+        }
         tpl.set("input", self.input.clone());
         tpl.set("input_len", self.input.chars().count() as i64);
         let cursor_byte = self.cursor_byte();
         tpl.set("input_before", self.input[..cursor_byte].to_string());
         tpl.set("input_after", self.input[cursor_byte..].to_string());
-        tpl.set("model", self.model_display());
+        let model = self.model_display();
+        let details = format!("{} · {}", self.effort, self.agent_mode);
+        let status = if self.busy {
+            details
+        } else {
+            format!("{model} · {details}")
+        };
+        tpl.set("model", model);
+        tpl.set("model_status_width", Line::raw(&status).width() as i64);
+        tpl.set("model_status", status);
         tpl.set("effort", self.effort.clone());
         tpl.set("input_color", effort_color(&self.effort));
         tpl.set("selecting_model", self.selecting_model);
@@ -1352,13 +1471,11 @@ impl App {
         );
         tpl.set("cursor", blink_cursor(self.cursor_start));
         tpl.set("prompt_char", self.prompt_char.clone());
-        // While the agent works, the prompt symbol itself becomes the
-        // activity indicator: braille spin frames in amber instead of `>`.
+        tpl.set("prompt_color", effort_color(&self.effort));
         if self.busy {
-            tpl.set("prompt_char", spinner_frame(self.spinner_start));
-            tpl.set("prompt_color", "amber-400");
-        } else {
-            tpl.set("prompt_color", effort_color(&self.effort));
+            tpl.set("activity", self.activity().to_owned());
+            tpl.set("elapsed", self.spinner_start.elapsed().as_secs() as i64);
+            tpl.set("active_model", self.model.clone());
         }
         tpl.set("agent_mode", self.agent_mode.clone());
         tpl.set("providers_connecting", self.providers_connecting);
@@ -1394,18 +1511,9 @@ impl App {
             })
             .collect::<Vec<_>>();
         tpl.set("plan_rows", TemplateValue::List(plan_rows));
-        let bypassed = self.tool_approval_bypassed();
         tpl.set(
-            "permission_mode",
-            if bypassed {
-                "BYPASS: tools auto-approved"
-            } else {
-                "approvals: ask"
-            },
-        );
-        tpl.set(
-            "permission_color",
-            if bypassed { "red-400" } else { "zinc-600" },
+            "approval_ask",
+            self.approval_mode.is_some() && !self.tool_approval_bypassed(),
         );
         tpl.set("project", self.project.clone());
         tpl.set("branch", self.branch.clone());
@@ -1418,27 +1526,13 @@ impl App {
         tpl.set("context_window", format_tokens(self.context_window));
         tpl.set("context_color", context_color(self.context_pct));
         let running_subagents = self
-            .subagent_manager
-            .as_ref()
-            .map(|manager| {
-                let manager = manager.lock();
-                manager
-                    .list()
-                    .iter()
-                    .filter(|handle| {
-                        matches!(
-                            handle.status(),
-                            SubagentStatus::Pending | SubagentStatus::Running
-                        )
-                    })
-                    .map(|handle| {
-                        let mut subagent = TemplateContext::new();
-                        subagent.set("name", handle.name().to_string());
-                        subagent
-                    })
-                    .collect::<Vec<_>>()
+            .running_subagents()
+            .map(|handle| {
+                let mut subagent = TemplateContext::new();
+                subagent.set("name", handle.name().to_string());
+                subagent
             })
-            .unwrap_or_default();
+            .collect::<Vec<_>>();
         tpl.set("has_running_subagents", !running_subagents.is_empty());
         tpl.set("running_subagents", TemplateValue::List(running_subagents));
         tpl.set("has_todos", !self.todos.items.is_empty());
@@ -1474,7 +1568,7 @@ impl App {
                 // surface it as a trail instead of a bare, duplicate caret.
                 mc.set(
                     "is_thinking",
-                    m.is_streaming && !m.is_tool && m.content.trim().is_empty(),
+                    !self.busy && m.is_streaming && !m.is_tool && m.content.trim().is_empty(),
                 );
                 let lines: Vec<TemplateContext> = m
                     .content
@@ -1490,6 +1584,31 @@ impl App {
             })
             .collect();
         tpl.set("messages", TemplateValue::List(msgs));
+    }
+
+    fn activity(&self) -> &str {
+        if self.cancellation_requested {
+            return "cancelling";
+        }
+        if self.pending_mcp_prompt.is_some() {
+            return "connecting MCP";
+        }
+        if self.permission_prompt || self.plan_prompt {
+            return "approval";
+        }
+        match self.messages.iter().rev().find(|m| m.is_streaming) {
+            Some(m) if m.is_tool => match m.tool_name.as_str() {
+                name if !name.is_empty()
+                    && name.len() <= 12
+                    && !name.contains(char::is_control) =>
+                {
+                    name
+                }
+                _ => "running tool",
+            },
+            Some(m) if !m.content.trim().is_empty() => "writing",
+            _ => "thinking",
+        }
     }
 
     pub(crate) fn submit_prompt(
@@ -1529,10 +1648,25 @@ impl App {
             return;
         }
 
+        self.spinner_start = Instant::now();
         self.busy = true;
+        if self.mcp_connecting {
+            self.pending_mcp_prompt = Some(text);
+            return;
+        }
+        self.run_prompt(text, agent, tx);
+    }
+
+    pub(crate) fn run_prompt(
+        &self,
+        text: String,
+        agent: &Arc<Mutex<Agent>>,
+        tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    ) {
         let agent = agent.clone();
         tokio::spawn(async move {
             let mut agent = agent.lock().await;
+            host::load_skills(&mut agent);
             crate::harness::sync_prewalk_model(&mut agent);
             let result = agent.prompt(&text).await;
             crate::harness::sync_prewalk_model(&mut agent);
@@ -1579,8 +1713,11 @@ impl App {
     pub(crate) fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Rx4(e) => self.handle_rx4_event(e),
-            #[cfg(feature = "pi-compat")]
-            AppEvent::PersistBackgroundMessage(message) => {
+            AppEvent::BackgroundMessage(message) => {
+                if let Some(activity) = crate::tui::background_activity(&message.content) {
+                    self.messages.push(activity);
+                }
+                #[cfg(feature = "pi-compat")]
                 self.append_session(PiEntryType::Message {
                     role: message.role,
                     content: message.content,
@@ -1838,13 +1975,6 @@ impl App {
                 self.output_tokens += usage.output_tokens;
                 self.cache_read_tokens += usage.cache_read_tokens;
                 self.cache_write_tokens += usage.cache_write_tokens;
-                let _ = telekinesis_router::record_turn(
-                    &self.active_provider_id(),
-                    usage.input_tokens as u64,
-                    usage.output_tokens as u64,
-                    usage.cache_read_tokens as u64,
-                    usage.cache_write_tokens as u64,
-                );
             }
             Rx4Event::CompactionStart { .. } => {
                 self.messages.push(ChatMessage {
@@ -2073,9 +2203,7 @@ impl App {
             }
             Rx4Event::PlanDecided { decision } => {
                 let summary = match decision {
-                    PlanDecision::Approve => {
-                        "Plan approved; executing the proposed calls.".to_string()
-                    }
+                    PlanDecision::Approve => return,
                     PlanDecision::Reject(reason) => format!("Plan rejected: {reason}"),
                     PlanDecision::Revise(guidance) => {
                         format!("Plan revision requested: {guidance}")
@@ -2283,27 +2411,17 @@ impl App {
                 });
             }
             HostSurface::ToolSpill {
-                status,
+                status: rx4::SpillStatus::SpillFailed,
                 locator,
                 original_bytes,
             } => {
-                let status = match status {
-                    rx4::SpillStatus::Inline => "inline",
-                    rx4::SpillStatus::Spilled => "spilled",
-                    rx4::SpillStatus::SpillFailed => "spill_failed",
-                };
-                let content = if locator.is_empty() {
-                    format!("spill: {status} ({original_bytes} bytes)")
-                } else {
-                    format!("spill: {status} ({original_bytes} bytes) {locator}")
-                };
+                let mut content = format!("Could not save the full tool output ({original_bytes} bytes). Only a preview is available.");
+                if !locator.is_empty() {
+                    content.push(' ');
+                    content.push_str(&locator);
+                }
                 self.messages.push(ChatMessage {
-                    role: if matches!(status, "spill_failed") {
-                        "error"
-                    } else {
-                        "system"
-                    }
-                    .to_string(),
+                    role: "error".to_string(),
                     content,
                     is_tool: false,
                     tool_name: String::new(),
@@ -2311,6 +2429,7 @@ impl App {
                     is_streaming: false,
                 });
             }
+            HostSurface::ToolSpill { .. } => {}
         }
     }
 
@@ -2601,15 +2720,21 @@ impl App {
         self.set_model(model.id.clone());
         self.selecting_model = false;
         self.clear_input();
+        let inherit_child = !self.separate_child_model;
         if let Some(agent) = &self.agent {
             if let Ok(mut agent) = agent.try_lock() {
-                agent.set_provider(provider.client.clone());
+                agent.set_provider(self.usage.provider(provider.client.clone(), "main"));
+                if inherit_child {
+                    agent.set_subagent_provider(Some(
+                        self.usage.provider(provider.client.clone(), "child"),
+                    ));
+                }
                 agent.set_model(model.id.clone());
             }
         }
-        if let Some(manager) = &self.subagent_manager {
+        if let Some(manager) = self.subagent_manager.as_ref().filter(|_| inherit_child) {
             let mut manager = manager.lock();
-            manager.set_provider(provider.client);
+            manager.set_provider(self.usage.provider(provider.client, "child"));
             manager.set_model(model.id);
         }
     }
@@ -2682,19 +2807,21 @@ impl App {
         }
         self.model_provider = Some(provider.id.clone());
         self.set_model(choice.id.clone());
+        let inherit_child = !self.separate_child_model;
         if let Some(agent) = &self.agent {
             if let Ok(mut agent) = agent.try_lock() {
-                agent.set_provider(provider.client.clone());
+                agent.set_provider(self.usage.provider(provider.client.clone(), "main"));
+                if inherit_child {
+                    agent.set_subagent_provider(Some(
+                        self.usage.provider(provider.client.clone(), "child"),
+                    ));
+                }
                 agent.set_model(choice.id.clone());
             }
         }
-        if let Some(manager) = self
-            .subagent_manager
-            .as_ref()
-            .filter(|_| !host::load_prefs().plugins.has_subagent_model())
-        {
+        if let Some(manager) = self.subagent_manager.as_ref().filter(|_| inherit_child) {
             let mut manager = manager.lock();
-            manager.set_provider(provider.client);
+            manager.set_provider(self.usage.provider(provider.client, "child"));
             manager.set_model(choice.id);
         }
     }
@@ -3416,6 +3543,33 @@ mod tests {
     }
 
     #[test]
+    fn routine_spills_and_approval_stay_quiet_but_plan_feedback_survives() {
+        let mut app = App::new();
+        for status in [rx4::SpillStatus::Inline, rx4::SpillStatus::Spilled] {
+            app.render_host_surface(HostSurface::ToolSpill {
+                status,
+                locator: "spill-id".into(),
+                original_bytes: 8192,
+            });
+        }
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Approve,
+        });
+        assert!(app.messages.is_empty());
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Reject("wrong directory".into()),
+        });
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Revise("use staging".into()),
+        });
+        assert_eq!(app.messages[0].content, "Plan rejected: wrong directory");
+        assert_eq!(
+            app.messages[1].content,
+            "Plan revision requested: use staging"
+        );
+    }
+
+    #[test]
     fn completed_activity_moves_to_terminal_scrollback() {
         let mut app = App::new();
         app.handle_rx4_event(rx4::agent::Event::ToolCall(rx4::agent::ToolCall {
@@ -3787,7 +3941,10 @@ mod tests {
             "recovery halt: empty turn limit reached (2/3)"
         );
         assert_eq!(app.messages[7].role, "error");
-        assert_eq!(app.messages[7].content, "spill: spill_failed (20 bytes)");
+        assert_eq!(
+            app.messages[7].content,
+            "Could not save the full tool output (20 bytes). Only a preview is available."
+        );
     }
 
     #[test]
@@ -3864,6 +4021,18 @@ mod tests {
         assert!(app.busy);
         app.handle_event(super::AppEvent::Idle);
         assert!(!app.busy);
+    }
+
+    #[test]
+    fn cancelling_before_mcp_connects_discards_the_pending_turn() {
+        let mut app = App::new();
+        app.mcp_connecting = true;
+        app.pending_mcp_prompt = Some("do not run".into());
+        app.busy = true;
+        app.cancel_turn();
+        assert!(app.pending_mcp_prompt.is_none());
+        assert!(!app.busy);
+        assert!(app.mcp_connecting);
     }
 
     #[test]
@@ -4084,6 +4253,46 @@ mod tests {
     }
 
     #[test]
+    fn busy_line_moves_model_out_of_footer_until_idle() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.model = "test-model-with-a-long-name".into();
+        app.busy = true;
+        app.spinner_start = Instant::now() - std::time::Duration::from_secs(42);
+        let mut template = load_template(None).unwrap();
+        let mut render = |app: &mut App, width| {
+            let height = app.inline_height(width, 24);
+            app.prepare_frame(&mut template, width, height);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(width as usize)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let rows = render(&mut app, 32);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].contains("thinking · 42s · test-model"), "{rows:?}");
+        assert!(rows[1].starts_with("> "));
+        assert_eq!(rows.join("\n").matches("test-model").count(), 1);
+
+        app.handle_rx4_event(rx4::agent::Event::MessageDelta {
+            delta: "Hello".into(),
+        });
+        assert_eq!(app.activity(), "writing");
+        app.handle_event(AppEvent::Idle);
+        let idle = render(&mut app, 80).join("\n");
+        assert!(!idle.contains("writing"));
+        assert!(idle.contains("test-model-with-a-long-name · high"));
+    }
+
+    #[test]
     fn embedded_template_renders_compact_header_and_prompt() {
         use crepuscularity_tui::ratatui::backend::TestBackend;
         use crepuscularity_tui::ratatui::Terminal;
@@ -4150,6 +4359,42 @@ mod tests {
                 .context()
                 .get_str("input_after")
                 .starts_with("long draft"));
+        }
+    }
+
+    #[test]
+    fn narrow_live_messages_wrap_before_and_after_overflow() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        for role in ["assistant", "user", "tool"] {
+            for repeats in [3, 40] {
+                let mut app = App::new();
+                app.messages.push(ChatMessage {
+                    role: role.into(),
+                    content: format!("{}visible-tail", "some words here ".repeat(repeats)),
+                    is_tool: role == "tool",
+                    tool_name: "bash".into(),
+                    tool_call_id: String::new(),
+                    is_streaming: true,
+                });
+                let mut template = load_template(None).unwrap();
+                app.prepare_frame(&mut template, 32, 10);
+                let mut terminal = Terminal::new(TestBackend::new(32, 10)).unwrap();
+                terminal
+                    .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                    .unwrap();
+                let output: String = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert!(
+                    output.contains("visible-tail"),
+                    "{role} {repeats}: {output}"
+                );
+            }
         }
     }
 
@@ -4572,62 +4817,59 @@ mod tests {
     }
 
     #[test]
-    fn tool_approval_only_bypasses_on_explicit_command_and_shows_it() {
+    fn tool_approval_footer_is_quiet_unless_asking() {
         use crepuscularity_tui::ratatui::backend::TestBackend;
-        use crepuscularity_tui::ratatui::style::Color;
         use crepuscularity_tui::ratatui::Terminal;
 
-        /// Rendered screen text plus the foreground colour where `needle` starts.
-        fn status(app: &mut App, needle: &str) -> (String, Option<Color>) {
+        fn status(app: &mut App, width: u16) -> String {
             let mut template = load_template(None).unwrap();
-            app.update_template(&mut template);
-            let mut terminal = Terminal::new(TestBackend::new(200, 20)).unwrap();
+            app.prepare_frame(&mut template, width, 20);
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
             terminal
                 .draw(|frame| template.draw(frame, frame.area()).unwrap())
                 .unwrap();
-            let cells = terminal.backend().buffer().content().to_vec();
-            let symbols = cells.iter().map(|cell| cell.symbol()).collect::<Vec<_>>();
-            let text = symbols.concat();
-            let needle = needle.chars().map(String::from).collect::<Vec<_>>();
-            let start = symbols
-                .windows(needle.len())
-                .position(|window| window.iter().zip(&needle).all(|(a, b)| *a == b));
-            (text, start.map(|index| cells[index].fg))
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .find(|row| row.contains("0%/128k"))
+                .expect("context indicator in footer")
         }
 
         let mut app = App::new();
+        app.model = "openai/gpt-6.1-sol".into();
         let agent = Arc::new(Mutex::new(rx4::agent::Agent::new()));
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let (approver, _approval_rx) = crate::channel_approver::ChannelApprover::pair();
         let mode = approver.mode();
         app.approval_mode = Some(mode.clone());
 
+        mode.set_bypass(true);
+        let automatic = status(&mut app, 200);
+        assert!(!automatic.contains("ask"));
+        assert!(!automatic.contains("BYPASS"));
+        assert!(!automatic.contains("auto-approved"));
+
+        let message_count = app.messages.len();
+        handle_slash_command(&mut app, "/approvals ask", &agent, &tx);
         assert!(!mode.is_bypass());
-        let (_, ask_color) = status(&mut app, "approvals: ask");
-        assert!(ask_color.is_some(), "status line shows ask mode");
+        assert_eq!(app.messages.len(), message_count);
+        for width in [200, 40] {
+            let asking = status(&mut app, width);
+            assert!(asking.find("0%/128k").unwrap() < asking.find("ask").unwrap());
+            assert!(!asking.contains("approvals: ask"));
+        }
 
         handle_slash_command(&mut app, "/approvals bogus", &agent, &tx);
         assert!(!mode.is_bypass());
 
+        let message_count = app.messages.len();
         handle_slash_command(&mut app, "/approvals bypass", &agent, &tx);
         assert!(mode.is_bypass());
-        assert!(app
-            .messages
-            .last()
-            .is_some_and(|message| message.content.starts_with("Tool approval BYPASSED")));
-        let (text, bypass_color) = status(&mut app, "BYPASS: tools auto-approved");
-        assert!(!text.contains("approvals: ask"));
-        let bypass_color = bypass_color.expect("status line shows bypass");
-        assert_ne!(Some(bypass_color), ask_color, "bypass must stand out");
-        assert!(
-            matches!(bypass_color, Color::Red | Color::LightRed)
-                || matches!(bypass_color, Color::Rgb(r, g, b) if r > g && r > b),
-            "{bypass_color:?}"
-        );
-
-        handle_slash_command(&mut app, "/approvals ask", &agent, &tx);
-        assert!(!mode.is_bypass());
-        assert_eq!(status(&mut app, "approvals: ask").1, ask_color);
+        assert_eq!(app.messages.len(), message_count);
+        assert_eq!(status(&mut app, 200), automatic);
     }
 
     #[test]
@@ -5065,6 +5307,85 @@ mod tests {
     }
 
     #[test]
+    fn inline_height_shows_idle_header_without_hiding_prompt() {
+        let mut app = App::new();
+        app.show_header = true;
+        let mut template = load_template(None).unwrap();
+        for (available, visible) in [(24, true), (2, false)] {
+            let height = app.inline_height(80, available);
+            assert_eq!(height, available.min(3));
+            app.prepare_frame(&mut template, 80, height);
+            assert_eq!(template.context().get_bool("show_header"), visible);
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_height_keeps_pending_subagent_visible_while_idle() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+        use parking_lot::Mutex as ParkingMutex;
+        use rx4::subagent::SubagentManager;
+
+        let mut app = App::new();
+        let mut manager = SubagentManager::new().with_provider(provider("test").client);
+        let workspace = tempfile::tempdir().unwrap();
+        manager
+            .spawn_background(
+                rx4::subagent::SubagentConfig {
+                    name: "worker".into(),
+                    ..Default::default()
+                },
+                "work",
+                workspace.path(),
+            )
+            .unwrap();
+        app.subagent_manager = Some(Arc::new(ParkingMutex::new(manager)));
+        let height = app.inline_height(80, 24);
+        assert_eq!(height, 3);
+        let mut template = load_template(None).unwrap();
+        app.prepare_frame(&mut template, 80, height);
+        let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+        terminal
+            .draw(|frame| template.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer().cell((0, 2)).unwrap().symbol(),
+            "↳"
+        );
+    }
+
+    #[test]
+    fn inline_height_tracks_empty_live_and_completed_content_across_resize() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+        let mut app = App::new();
+        for (width, height) in [(120, 24), (40, 8), (80, 30)] {
+            assert_eq!(app.inline_height(width, height), 2);
+            let mut template = load_template(None).unwrap();
+            app.prepare_frame(&mut template, width, 2);
+            let mut terminal = Terminal::new(TestBackend::new(width, 2)).unwrap();
+            terminal
+                .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                .unwrap();
+            assert_eq!(
+                terminal.backend().buffer().cell((0, 0)).unwrap().symbol(),
+                ">"
+            );
+        }
+        app.messages.push(ChatMessage {
+            role: "assistant".into(),
+            content: "streamed line\n".repeat(20),
+            is_tool: false,
+            tool_name: String::new(),
+            tool_call_id: String::new(),
+            is_streaming: true,
+        });
+        assert_eq!(app.inline_height(80, 24), 12);
+        assert_eq!(app.inline_height(40, 8), 8);
+        app.messages[0].is_streaming = false;
+        assert!(!app.take_scrollback(80).is_empty());
+        assert_eq!(app.inline_height(80, 24), 2);
+    }
+
+    #[test]
     fn embedded_template_keeps_status_rows_adjacent_and_flush() {
         use crepuscularity_tui::ratatui::backend::TestBackend;
         use crepuscularity_tui::ratatui::Terminal;
@@ -5088,6 +5409,6 @@ mod tests {
             .position(|row| row.contains("no-model · high"))
             .unwrap();
         assert_eq!(cost_row + 1, model_row);
-        assert_eq!(rows[cost_row].find('$'), Some(0));
+        assert!(rows[cost_row].starts_with("main est. $"));
     }
 }

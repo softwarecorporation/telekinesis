@@ -9,8 +9,8 @@ use rx4::ModelRegistry;
 use crate::harness::{apply_prewalk_exec_env, sync_prewalk_model};
 use crate::host::build_agent;
 use crate::host_events::{cli_line, EventExt};
-use crate::models::host_model_info;
-use crate::providers::setup_providers;
+use crate::models::exec_model_info;
+use crate::providers::setup_providers_matching;
 use crate::tools::discover_mcp_tools;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -72,7 +72,7 @@ fn exec_help() {
     eprintln!("  --investigate-model <name>  Plan model (RX4_INVESTIGATE_MODEL)");
     eprintln!("  --help          Show this help");
     eprintln!();
-    eprintln!("Session tail: set TK_CLOUD_URL and TK_WORKSPACE_ID to post; optionally set");
+    eprintln!("Set TK_CLOUD_URL and TK_WORKSPACE_ID to post the prompt and answer; optionally set");
     eprintln!("TK_CLOUD_API_KEY for x-api-key authentication (HTTPS, or loopback HTTP).");
     eprintln!();
     eprintln!("Only the final text goes to stdout; status and errors go to stderr.");
@@ -89,21 +89,74 @@ pub fn is_transient_provider_error(message: &str) -> bool {
         || lower.contains("http 429")
 }
 
-fn exec_failure(json: bool, message: &str) -> ! {
+pub(crate) fn print_json_failure(message: &str, usage: Option<serde_json::Value>) {
+    println!(
+        "{}",
+        serde_json::json!({ "ok": false, "text": "", "error": message, "usage": usage })
+    );
+}
+
+fn exec_failure(json: bool, message: &str, usage: Option<serde_json::Value>) -> ! {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({ "ok": false, "text": "", "error": message })
-        );
+        print_json_failure(message, usage);
     }
     eprintln!("error: {message}");
     std::process::exit(1);
 }
 
+#[cfg(unix)]
+fn stdin_has_input() -> std::io::Result<bool> {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+
+    let mut input = stdin();
+    if input.is_terminal() {
+        return Ok(false);
+    }
+    let mut fds = [PollFd::new(&input, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec::default()))?;
+    // EOF can also be readable. Only probe a byte when input is ready.
+    Ok(fds[0].revents().contains(PollFlags::IN) && input.read(&mut [0])? != 0)
+}
+
 pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
+    let json = parsed.json;
+    crate::models::EXEC_LISTING
+        .sync_scope(Default::default(), || run(parsed, None))
+        .inspect_err(|error| {
+            if json {
+                print_json_failure(&error.to_string(), None);
+            }
+        })
+}
+
+pub(crate) fn run_short(
+    parsed: ExecArgs,
+    progress: Arc<crate::auto::Progress>,
+) -> anyhow::Result<()> {
+    run(parsed, Some(progress))
+}
+
+fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow::Result<()> {
+    let short = progress.is_some();
     if parsed.help {
         exec_help();
         return Ok(());
+    }
+    #[cfg(unix)]
+    if parsed.prompt.is_some() {
+        match stdin_has_input() {
+            Ok(true) => exec_failure(
+                parsed.json,
+                "Provide a prompt as arguments or on stdin, not both",
+                None,
+            ),
+            Err(error) => exec_failure(
+                parsed.json,
+                &format!("cannot read prompt from stdin: {error}"),
+                None,
+            ),
+            Ok(false) => {}
+        }
     }
     apply_prewalk_exec_env(
         parsed.prewalk,
@@ -117,37 +170,51 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
             exec_failure(
                 json,
                 &format!("cannot use --cwd {}: {error}", dir.display()),
+                None,
             );
         }
     }
 
-    let prompt = match parsed.prompt {
-        Some(prompt) => prompt,
+    let prompt = match &parsed.prompt {
+        Some(prompt) => prompt.clone(),
         None => {
             if stdin().is_terminal() {
-                exec_failure(json, "no prompt given; pass one as an argument or on stdin");
+                exec_failure(
+                    json,
+                    "no prompt given; pass one as an argument or on stdin",
+                    None,
+                );
             }
             let mut buffer = String::new();
             if let Err(error) = stdin().read_to_string(&mut buffer) {
-                exec_failure(json, &format!("cannot read prompt from stdin: {error}"));
+                exec_failure(
+                    json,
+                    &format!("cannot read prompt from stdin: {error}"),
+                    None,
+                );
             }
             buffer
         }
     };
     let prompt = prompt.trim().to_string();
     if prompt.is_empty() {
-        exec_failure(json, "empty prompt");
+        exec_failure(json, "empty prompt", None);
     }
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let providers = setup_providers(&rt);
     let plugins = crate::host::load_prefs().plugins;
-    let model_mode = plugins.resolve(&providers)?;
-    let mode_main = model_mode.main.as_ref().filter(|_| {
-        parsed.provider.is_none() && parsed.model.is_none() && requested_provider(None).is_none()
+    let requested = provider_query(parsed.provider.as_deref(), parsed.model.as_deref());
+    let use_mode_main = parsed.provider.is_none() && parsed.model.is_none() && requested.is_none();
+    let mode = plugins.model_mode.as_ref().filter(|mode| mode.enabled);
+    let query = requested.as_deref().or_else(|| {
+        let main = mode.filter(|_| use_mode_main)?.main.as_ref()?;
+        Some(main.provider.as_str())
     });
+    let providers = setup_providers_matching(&rt, provider_filter(query, mode));
+    let mut model_mode = plugins.resolve(&providers)?;
+    let mode_main = model_mode.main.as_ref().filter(|_| use_mode_main);
     let Some((configured, default_model)) = pick_configured_provider(
         providers,
         parsed
@@ -159,6 +226,7 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         exec_failure(
             json,
             &missing_provider_message(parsed.provider.as_deref(), parsed.model.as_deref()),
+            None,
         );
     };
     let mcp = if parsed.mcp {
@@ -173,7 +241,8 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
 
     let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let configured_id = configured.id.clone();
-    let model = parsed
+    let pinned = parsed.model.is_some() || mode_main.is_some();
+    let mut model = parsed
         .model
         .as_deref()
         .map(
@@ -183,18 +252,28 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
             },
         )
         .unwrap_or_else(|| mode_main.map(|m| m.model.clone()).unwrap_or(default_model));
+    if plugins.roles_enabled() {
+        model_mode.discover_defaults(&rt, &configured, &mut model, pinned);
+    }
     let effort = resolve_exec_effort(parsed.effort.as_deref());
+    let mut info = rt.block_on(exec_model_info(&configured_id, &model));
+    info.provider = configured.client.id().to_owned();
     let (mut agent, subagent_manager) = build_agent(
         Some(configured.client),
         &model,
         &effort,
         workspace.clone(),
-        ModelRegistry::from_models([host_model_info(&configured_id, &model)]),
+        ModelRegistry::new(),
         &mcp,
     );
+    // build_agent registers host guesses, so install account metadata last.
+    agent.model_registry.register(info);
     model_mode.install(&mut agent, &subagent_manager);
     #[cfg(feature = "pi-compat")]
     let pi_extensions = plugins.install_extensions(&mut agent, &subagent_manager)?;
+    if let Some(status) = &progress {
+        crate::auto::install_questions(&mut agent, status.clone());
+    }
     if parsed.no_yolo {
         agent.set_approver(Arc::new(rx4::permissions::AlwaysDeny));
     } else {
@@ -217,7 +296,24 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         }
     }
 
+    let status = progress.clone();
     agent.subscribe(move |event: &Rx4Event| {
+        if let Some(status) = &status {
+            match event {
+                Rx4Event::ToolExecutionStart(call) if call.name == "ask_user" => status.set(""),
+                Rx4Event::ToolExecutionStart(call) => status.set(&format!("Running {}", call.name)),
+                Rx4Event::TurnStart { .. } | Rx4Event::ToolExecutionEnd(_) => {
+                    status.set("Thinking")
+                }
+                Rx4Event::MessageDelta { .. } => status.set("Writing"),
+                Rx4Event::Error(message) => {
+                    status.set("");
+                    eprintln!("· error: {message}");
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(surface) = event.host_surface() {
             eprintln!("· {}", cli_line(&surface));
             return;
@@ -230,21 +326,29 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         }
     });
 
-    eprintln!(
-        "· {} / {} / {} in {}",
-        configured.name,
-        model,
-        effort,
-        workspace.display()
-    );
+    if !short {
+        eprintln!(
+            "· {} / {} / {} in {}",
+            configured.name,
+            model,
+            effort,
+            workspace.display()
+        );
+    }
 
     sync_prewalk_model(&mut agent);
-    let tail_from = session_jsonl_len(&workspace);
-    let mut result = rt.block_on(agent.prompt(&prompt));
+    let mut submit = || {
+        let work = agent.prompt(&prompt);
+        match &progress {
+            Some(status) => rt.block_on(status.during("Thinking", work)),
+            None => rt.block_on(work),
+        }
+    };
+    let mut result = submit();
     if let Err(error) = &result {
         if is_transient_provider_error(&error.to_string()) {
             eprintln!("· retrying once after transient provider error: {error}");
-            result = rt.block_on(agent.prompt(&prompt));
+            result = submit();
         }
     }
     #[cfg(feature = "pi-compat")]
@@ -252,7 +356,7 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         runtime.shutdown()?;
     }
     if let Err(error) = result {
-        exec_failure(json, &error.to_string());
+        exec_failure(json, &error.to_string(), Some(model_mode.usage.snapshot()));
     }
 
     let text = agent
@@ -263,72 +367,73 @@ pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
         .find(|message| {
             matches!(message.role, Role::Assistant) && !message.content.trim().is_empty()
         })
-        .map(|message| message.content.trim().to_string())
+        .map(|message| message.content.trim_end().to_string())
         .unwrap_or_default();
 
     if json {
         println!(
             "{}",
-            serde_json::json!({ "ok": true, "text": text, "error": serde_json::Value::Null })
+            serde_json::json!({ "ok": true, "text": text, "error": serde_json::Value::Null,
+                "usage": model_mode.usage.snapshot() })
         );
     } else {
         println!("{text}");
     }
-    if let Err(error) = post_session_tail(&workspace, tail_from) {
-        eprintln!("· session tail not posted: {error}");
+    if short {
+        drop(agent);
+        drop(rt);
+        crate::auto::follow_up(parsed, &text)?;
+    } else {
+        #[cfg(feature = "pi-compat")]
+        if let Err(error) = post_session_tail(&agent, &model, &text) {
+            eprintln!("· session tail not posted: {error}");
+        }
     }
     Ok(())
 }
 
-fn session_jsonl_len(workspace: &std::path::Path) -> u64 {
-    newest_session(workspace)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map(|meta| meta.len())
-        .unwrap_or(0)
+pub(crate) fn cloud_target() -> Option<(String, String)> {
+    let configured = |name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    };
+    Some((configured("TK_CLOUD_URL")?, configured("TK_WORKSPACE_ID")?))
 }
 
-fn newest_session(workspace: &std::path::Path) -> Option<std::path::PathBuf> {
-    let dir = crate::pi::pi_sessions_dir(workspace);
-    let mut sessions: Vec<_> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-        .collect();
-    sessions.sort();
-    sessions.pop()
-}
-
-/// POST bytes appended during this exec when `TK_CLOUD_URL` and
-/// `TK_WORKSPACE_ID` are set. `TK_CLOUD_API_KEY` optionally authenticates it.
-/// Missing env is a no-op. A failed post does
-/// not fail the exec. `from` is the file length before the prompt, so a
-/// reconnect does not re-append earlier rows.
-fn post_session_tail(workspace: &std::path::Path, from: u64) -> anyhow::Result<()> {
-    let Some(base) = std::env::var("TK_CLOUD_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-    else {
-        return Ok(());
-    };
-    let Some(id) = std::env::var("TK_WORKSPACE_ID")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-    else {
-        return Ok(());
-    };
-    let Some(path) = newest_session(workspace) else {
-        return Ok(());
-    };
-    let file = std::fs::File::open(&path)?;
-    let mut reader = std::io::BufReader::new(file);
-    use std::io::{Read, Seek};
-    reader.seek(std::io::SeekFrom::Start(from))?;
-    let mut body = String::new();
-    reader.read_to_string(&mut body)?;
-    if body.trim().is_empty() {
-        return Ok(());
+// Exec owns no persisted Pi file. Only its input and final answer belong to
+// this turn; the workspace's newest JSONL can belong to another process.
+#[cfg(feature = "pi-compat")]
+fn exec_session_tail(
+    messages: &[rx4::provider::Message],
+    model: &str,
+    text: &str,
+) -> anyhow::Result<String> {
+    // Use rx4's recorded user message, never argv/stdin or a later synthetic
+    // user turn. Reapply its redactor at the boundary, including to metadata.
+    let prompt = messages
+        .first()
+        .filter(|message| message.role == Role::User)
+        .ok_or_else(|| anyhow::anyhow!("original user message unavailable"))?;
+    let redactor = rx4::secrets::Redactor::new();
+    let mut session = crate::pi::PiSession::new(".", redactor.redact(model));
+    session.append_message(Role::User, redactor.redact(&prompt.content));
+    session.append_message(Role::Assistant, redactor.redact(text));
+    let mut body = serde_json::to_string(&session.header)?;
+    body.push('\n');
+    for entry in session.entries {
+        body.push_str(&serde_json::to_string(&entry)?);
+        body.push('\n');
     }
+    Ok(body)
+}
+
+#[cfg(feature = "pi-compat")]
+fn post_session_tail(agent: &rx4::Agent, model: &str, text: &str) -> anyhow::Result<()> {
+    let Some((base, id)) = cloud_target() else {
+        return Ok(());
+    };
+    let body = exec_session_tail(&agent.messages.read(), model, text)?;
     let url = format!(
         "{}/v1/workspaces/{}/session-tail",
         base.trim_end_matches('/'),
@@ -378,7 +483,7 @@ fn send_session_tail(url: &str, body: &str, key: Option<&str>) -> anyhow::Result
     Ok(())
 }
 
-fn requested_provider(explicit: Option<&str>) -> Option<String> {
+pub(crate) fn requested_provider(explicit: Option<&str>) -> Option<String> {
     explicit
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -391,10 +496,37 @@ fn requested_provider(explicit: Option<&str>) -> Option<String> {
         })
 }
 
-fn provider_matches(id: &str, name: &str, query: &str) -> bool {
-    crate::provider_catalog::find(query).is_some_and(|spec| spec.id == id)
-        || id.eq_ignore_ascii_case(query)
-        || name.eq_ignore_ascii_case(query)
+fn provider_query(explicit_provider: Option<&str>, explicit_model: Option<&str>) -> Option<String> {
+    requested_provider(explicit_provider).or_else(|| {
+        explicit_model
+            .and_then(crate::provider_catalog::infer_from_model)
+            .map(|spec| spec.id.to_string())
+    })
+}
+
+fn provider_filter<'a>(
+    query: Option<&'a str>,
+    mode: Option<&'a crate::model_mode::ModelMode>,
+) -> impl Fn(&str, &str) -> bool + 'a {
+    // Without a request, selection depends on the full sorted provider list.
+    // Even an overridden main role must still pass Plugins::resolve validation.
+    let canonical = query
+        .and_then(crate::provider_catalog::find)
+        .map(|spec| spec.id);
+    let roles = mode.map(|mode| {
+        [&mode.main, &mode.oracle, &mode.subagents].map(|role| {
+            role.as_ref().map(|target| {
+                crate::provider_catalog::find(&target.provider)
+                    .map(|spec| spec.id)
+                    .unwrap_or(&target.provider)
+            })
+        })
+    });
+    move |id, name| {
+        query.is_none_or(|q| {
+            canonical == Some(id) || id.eq_ignore_ascii_case(q) || name.eq_ignore_ascii_case(q)
+        }) || roles.is_some_and(|ids| ids.contains(&Some(id)))
+    }
 }
 
 pub(crate) fn pick_configured_provider(
@@ -402,28 +534,18 @@ pub(crate) fn pick_configured_provider(
     explicit_provider: Option<&str>,
     explicit_model: Option<&str>,
 ) -> Option<(crate::app::ConfiguredProvider, String)> {
-    let requested = requested_provider(explicit_provider).or_else(|| {
-        explicit_model
-            .and_then(crate::provider_catalog::infer_from_model)
-            .map(|spec| spec.id.to_string())
-    });
-    if let Some(query) = requested {
-        return providers
-            .into_iter()
-            .find(|(provider, _)| provider_matches(&provider.id, &provider.name, &query));
-    }
-    providers.into_iter().next()
+    let requested = provider_query(explicit_provider, explicit_model);
+    let matches = provider_filter(requested.as_deref(), None);
+    providers
+        .into_iter()
+        .find(|(provider, _)| matches(&provider.id, &provider.name))
 }
 
 fn missing_provider_message(
     explicit_provider: Option<&str>,
     explicit_model: Option<&str>,
 ) -> String {
-    match requested_provider(explicit_provider).or_else(|| {
-        explicit_model
-            .and_then(crate::provider_catalog::infer_from_model)
-            .map(|spec| spec.id.to_string())
-    }) {
+    match provider_query(explicit_provider, explicit_model) {
         Some(id) => format!(
             "provider {id} is not configured; set CLINE_API_KEY or run with a key OpenCode already stored"
         ),
@@ -434,6 +556,78 @@ fn missing_provider_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_filter_preserves_aliases_display_names_and_unpinned_fallback() {
+        let alias = provider_filter(Some("Cline-pass"), None);
+        assert!(alias("clinepass", "Cline"));
+        assert!(!alias("openai", "OpenAI"));
+        let display = provider_filter(Some("chatgpt CODEX"), None);
+        assert!(display("openai-codex", "ChatGPT Codex"));
+        assert!(!display("openai", "OpenAI"));
+        let fallback = provider_filter(None, None);
+        assert!(fallback("openai", "OpenAI"));
+        assert!(fallback("zai", "Z.AI Coding Plan"));
+    }
+
+    #[test]
+    fn provider_filter_keeps_all_roles_for_validation_despite_override() {
+        use crate::model_mode::{ModelMode, ModelTarget};
+        let role = |provider: &str| {
+            Some(ModelTarget {
+                provider: provider.into(),
+                model: "test".into(),
+            })
+        };
+        let mode = ModelMode {
+            enabled: true,
+            main: role("cline-pass"),
+            oracle: role("google"),
+            subagents: role("openai-codex"),
+        };
+        let include = provider_filter(Some("zai"), Some(&mode));
+        assert!(include("zai", "Z.AI Coding Plan"));
+        assert!(include("clinepass", "Cline"));
+        assert!(include("google", "Google Gemini"));
+        assert!(include("openai-codex", "ChatGPT Codex"));
+        assert!(!include("openai", "OpenAI"));
+    }
+
+    #[test]
+    #[cfg(feature = "pi-compat")]
+    fn session_tail_contains_only_this_exec_exchange() {
+        use rx4::provider::Message;
+        let dir = tempfile::tempdir().unwrap();
+        let messages = [
+            Message::user("question\nsecond line"),
+            Message::user("internal note"),
+        ];
+        let body = exec_session_tail(&messages, "test", "answer").unwrap();
+        let path = dir.path().join("tail.jsonl");
+        std::fs::write(&path, body).unwrap();
+        let session = crate::pi::PiSession::load_jsonl(&path).unwrap();
+        let messages = session.messages();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "question\nsecond line");
+        assert_eq!(messages[1].content, "answer");
+    }
+
+    #[test]
+    #[cfg(feature = "pi-compat")]
+    fn cloud_tail_redacts_every_field_and_requires_recorded_input() {
+        use rx4::provider::Message;
+        let marker = "sk-abcdefghijklmnopqrstuvwxy";
+        let body = exec_session_tail(&[Message::user(marker)], marker, marker).unwrap();
+        assert!(!body.contains(marker));
+        assert_eq!(body.matches("[REDACTED:api-key]").count(), 3);
+        assert!(exec_session_tail(&[], "test", "answer").is_err());
+        assert!(exec_session_tail(
+            &[Message::assistant("summary"), Message::user("internal")],
+            "test",
+            "answer"
+        )
+        .is_err());
+    }
 
     #[test]
     fn session_tail_auth_and_http_status() {

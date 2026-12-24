@@ -1,7 +1,8 @@
 use std::io::{stdin, stdout, Write};
 use std::sync::Arc;
 
-use rx4::provider::{OpenAIProvider, Provider};
+use rx4::provider::{Message, OpenAIProvider, Provider, ProviderError, StreamResult};
+use serde_json::Value;
 
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
@@ -247,43 +248,136 @@ pub(crate) fn api_key(env_vars: &[&str], id: &str) -> Option<String> {
     provider_catalog::load_provider_key(id).ok().flatten()
 }
 
+const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+
 /// Base URL for the OpenAI provider; `OPENAI_BASE_URL` overrides the default.
 pub(crate) fn openai_base_url() -> String {
     std::env::var("OPENAI_BASE_URL")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+        .unwrap_or_else(|| OPENAI_BASE_URL.to_string())
+}
+
+struct OpenAiApiKeyProvider {
+    chat: OpenAIProvider,
+    native_key: Option<String>,
+}
+
+impl OpenAiApiKeyProvider {
+    fn new(base_url: String, key: String) -> Self {
+        let native_key = (base_url.trim_end_matches('/') == OPENAI_BASE_URL).then(|| key.clone());
+        Self {
+            chat: OpenAIProvider::with_base_url(base_url, key, "openai", "OpenAI"),
+            native_key,
+        }
+    }
+
+    fn responses_request(
+        &self,
+        messages: &[Message],
+        system: &Option<String>,
+        model: &str,
+        tools: &[Value],
+        effort: Option<&str>,
+    ) -> Option<reqwest::RequestBuilder> {
+        let key = self.native_key.as_ref()?;
+        let model = model.strip_prefix("openai/").unwrap_or(model);
+        // GPT-6+ Chat Completions rejects function tools with reasoning effort.
+        let major = model
+            .strip_prefix("gpt-")?
+            .split(['.', '-'])
+            .next()?
+            .parse::<u32>()
+            .ok()?;
+        if major < 6 || tools.is_empty() {
+            return None;
+        }
+        let mut body = opencode_go::responses_request_body(model, system, messages, tools, effort);
+        body["store"] = Value::Bool(false);
+        Some(
+            reqwest::Client::new()
+                .post(format!("{OPENAI_BASE_URL}/responses"))
+                .bearer_auth(key)
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .json(&body),
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for OpenAiApiKeyProvider {
+    fn id(&self) -> &str {
+        self.chat.id()
+    }
+
+    fn name(&self) -> &str {
+        self.chat.name()
+    }
+
+    async fn stream(
+        &self,
+        messages: &[Message],
+        system: &Option<String>,
+        model: &str,
+        tools: &[Value],
+        reasoning_effort: Option<&str>,
+    ) -> Result<StreamResult, ProviderError> {
+        if let Some(request) =
+            self.responses_request(messages, system, model, tools, reasoning_effort)
+        {
+            return opencode_go::ResponsesStream {
+                id: "openai",
+                name: "OpenAI",
+            }
+            .send(request)
+            .await;
+        }
+        self.chat
+            .stream(messages, system, model, tools, reasoning_effort)
+            .await
+    }
 }
 
 pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredProvider, String)> {
-    let mut configured = Vec::new();
+    setup_providers_matching(rt, |_, _| true)
+}
 
-    if let Some(token) = saved_token("openai", rt) {
+pub(crate) fn setup_providers_matching(
+    rt: &tokio::runtime::Runtime,
+    include: impl Fn(&str, &str) -> bool,
+) -> Vec<(ConfiguredProvider, String)> {
+    let mut configured = Vec::new();
+    // Filter before loading credentials: saved_token can refresh an expired login.
+    let login = |id: &str, name: &str, account: &str| {
+        include(id, name)
+            .then(|| saved_token(account, rt))
+            .flatten()
+    };
+    let key = |id: &str, name: &str, vars: &[&str]| {
+        include(id, name).then(|| api_key(vars, id)).flatten()
+    };
+
+    if let Some(token) = login("openai-codex", "ChatGPT Codex", "openai") {
         configured.push((
             ConfiguredProvider {
                 id: "openai-codex".to_string(),
                 name: "ChatGPT Codex".to_string(),
                 client: codex_provider::provider_arc(token),
             },
-            "gpt-5.5".to_string(),
+            crate::model_mode::DEFAULT_MAIN_MODEL.to_string(),
         ));
     }
     // A stored or env API key is its own provider (`openai`), independent of
     // a ChatGPT Codex login (`openai-codex`).
-    if let Some(key) = api_key(&["OPENAI_API_KEY"], "openai") {
+    if let Some(key) = key("openai", "OpenAI", &["OPENAI_API_KEY"]) {
         configured.push((
             ConfiguredProvider {
                 id: "openai".to_string(),
                 name: "OpenAI".to_string(),
-                client: Arc::new(OpenAIProvider::with_base_url(
-                    openai_base_url(),
-                    key,
-                    "openai",
-                    "OpenAI",
-                )),
+                client: Arc::new(OpenAiApiKeyProvider::new(openai_base_url(), key)),
             },
-            "gpt-5.4".to_string(),
+            crate::model_mode::DEFAULT_MAIN_MODEL.to_string(),
         ));
     }
 
@@ -292,7 +386,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
     // non-coding paas/v4 URL, so this explicit entry owns the id. Chat
     // streaming is tk-native: Z.ai bundles `usage` with the
     // `finish_reason: tool_calls` chunk, which rx4's parser drops.
-    if let Some(key) = api_key(&["ZAI_API_KEY"], "zai") {
+    if let Some(key) = key("zai", "Z.AI Coding Plan", &["ZAI_API_KEY"]) {
         configured.push((
             ConfiguredProvider {
                 id: "zai".to_string(),
@@ -311,7 +405,11 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
     // OpenCode Go — DeepSeek V4.1 Flash over chat/completions, Muse Spark
     // 1.3 Contributor over the Responses API (routed by model inside the
     // provider). Only these two Go models are wired.
-    if let Some(key) = api_key(&["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"], "opencode-go") {
+    if let Some(key) = key(
+        opencode_go::OPENCODE_GO_ID,
+        "OpenCode Go",
+        &["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"],
+    ) {
         configured.push((
             ConfiguredProvider {
                 id: opencode_go::OPENCODE_GO_ID.to_string(),
@@ -322,7 +420,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
         ));
     }
 
-    if let Some(token) = saved_token("claude", rt) {
+    if let Some(token) = login("anthropic", "Claude", "claude") {
         configured.push((
             ConfiguredProvider {
                 id: "anthropic".to_string(),
@@ -334,7 +432,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
             "claude-sonnet-4-5".to_string(),
         ));
     }
-    if let Some(token) = saved_token("kimi", rt) {
+    if let Some(token) = login("moonshot", "Kimi", "kimi") {
         configured.push((
             ConfiguredProvider {
                 id: "moonshot".to_string(),
@@ -350,7 +448,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
         ));
     }
 
-    if let Some(token) = saved_token("copilot", rt) {
+    if let Some(token) = login(crate::copilot::COPILOT_ID, "GitHub Copilot", "copilot") {
         configured.push((
             ConfiguredProvider {
                 id: crate::copilot::COPILOT_ID.to_string(),
@@ -382,6 +480,9 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
     ];
     configured.extend(key_or_login_providers.iter().filter_map(
         |(env_vars, login, base_url, id, name, model)| {
+            if !include(id, name) {
+                return None;
+            }
             api_key(env_vars, id)
                 .or_else(|| saved_token(login, rt))
                 .map(|key| {
@@ -405,6 +506,7 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
             // endpoint, Go key names, curated models); the catalog copies
             // still point at stale URLs and model lists.
             .filter(|spec| !matches!(spec.id, "openai" | "xai" | "google" | "zai" | "opencode-go"))
+            .filter(|spec| include(spec.id, spec.name))
             .filter_map(|spec| {
                 let key = provider_catalog::env_key(spec)?;
                 let client: Arc<dyn Provider> = match spec.api {
@@ -426,8 +528,9 @@ pub(crate) fn setup_providers(rt: &tokio::runtime::Runtime) -> Vec<(ConfiguredPr
                 ))
             }),
     );
-    if let Some(key) = std::env::var("OPENROUTER_API_KEY")
-        .ok()
+    if let Some(key) = include("openrouter", "OpenRouter")
+        .then(|| std::env::var("OPENROUTER_API_KEY").ok())
+        .flatten()
         .filter(|key| !key.is_empty())
     {
         configured.push((
@@ -504,6 +607,56 @@ mod tests {
     }
 
     #[test]
+    fn native_gpt6_tools_use_responses_with_reasoning() {
+        let provider = OpenAiApiKeyProvider::new(format!("{OPENAI_BASE_URL}/"), "test".into());
+        let tools = [serde_json::json!({"type":"function","function":{"name":"read"}})];
+        for model in [
+            "gpt-6.1-sol",
+            "gpt-6.2-sol",
+            "openai/gpt-6.3-astra",
+            "gpt-6-luna",
+            "gpt-10",
+        ] {
+            let request = provider
+                .responses_request(&[Message::user("hi")], &None, model, &tools, Some("high"))
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(
+                request.url().as_str(),
+                "https://api.openai.com/v1/responses"
+            );
+            assert_eq!(request.headers()["authorization"], "Bearer test");
+            assert!(!request.headers().contains_key("x-opencode-session"));
+            let body: Value =
+                serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body["model"], model.trim_start_matches("openai/"));
+            assert_eq!(body["tools"][0]["name"], "read");
+            assert_eq!(body["reasoning"]["effort"], "high");
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+        }
+    }
+
+    #[test]
+    fn custom_endpoints_older_models_and_tool_free_requests_keep_chat() {
+        let native = OpenAiApiKeyProvider::new(OPENAI_BASE_URL.into(), "test".into());
+        let proxy = OpenAiApiKeyProvider::new("https://proxy.local/v1".into(), "test".into());
+        let tools = [serde_json::json!({"name":"read"})];
+        for (provider, model, tools) in [
+            (&proxy, "gpt-6.1-sol", tools.as_slice()),
+            (&native, "gpt-5.5", &tools),
+            (&native, "gpt-4o", &tools),
+            (&native, "o3", &tools),
+            (&native, "gpt-6.3-astra", &[]),
+        ] {
+            assert!(provider
+                .responses_request(&[], &None, model, tools, Some("high"))
+                .is_none());
+        }
+    }
+
+    #[test]
     fn openai_base_url_defaults_and_honors_override() {
         let _lock = env_lock();
         let _unset = EnvVar::set("OPENAI_BASE_URL", None);
@@ -512,6 +665,18 @@ mod tests {
         assert_eq!(openai_base_url(), "https://proxy.local/v1");
         let _blank = EnvVar::set("OPENAI_BASE_URL", Some("   "));
         assert_eq!(openai_base_url(), "https://api.openai.com/v1");
+    }
+
+    #[test]
+    fn provider_filter_skips_unrelated_logins_and_configured_keys() {
+        let _lock = env_lock();
+        let _selected = EnvVar::set("ZAI_API_KEY", Some("test-selected"));
+        let _other = EnvVar::set("OPENAI_API_KEY", Some("test-other"));
+        let rt = test_runtime();
+        // Any OAuth lookup would try to nest Runtime::block_on and panic.
+        let configured = rt.block_on(async { setup_providers_matching(&rt, |id, _| id == "zai") });
+        assert_eq!(configured.len(), 1);
+        assert_eq!(configured[0].0.id, "zai");
     }
 
     #[test]

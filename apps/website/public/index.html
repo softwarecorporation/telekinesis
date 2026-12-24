@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>telekinesis · AI coding agent for your terminal</title>
+  <meta name="description" content="Ask TK to explain code, edit files and run tests from your terminal. Download a single binary for macOS or Linux.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #09090b;
+      color: #d4d4d8;
+      font-family: "Chivo Mono", ui-monospace, monospace;
+      font-size: 14px;
+      line-height: 1.6;
+      padding: 3rem 1.5rem;
+    }
+    main { max-width: 42rem; display: flex; flex-direction: column; gap: 2rem; overflow-wrap: anywhere; }
+    h1 { margin: 0; color: #f4f4f5; font-size: 1.125rem; font-weight: 600; letter-spacing: 0.025em; }
+    p { margin: 0; }
+    .sub { color: #a1a1aa; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 0.5rem 0; }
+    th, td { padding: 0.35rem 0; text-align: right; border-bottom: 1px solid #27272a; }
+    th { font-weight: 500; }
+    th:first-child { text-align: left; }
+    thead { color: #a1a1aa; }
+    @media (max-width: 430px) {
+      body { padding: 1.5rem 1rem; }
+      table { font-size: 12px; }
+    }
+    h2 { margin: 0 0 0.5rem; color: #f4f4f5; font-size: 0.875rem; font-weight: 500; }
+    .block { display: flex; flex-direction: column; gap: 0.25rem; }
+    pre, code {
+      font-family: inherit;
+      font-size: inherit;
+    }
+    pre {
+      margin: 0;
+      color: #a1a1aa;
+      white-space: pre-wrap;
+    }
+    a { color: #f4f4f5; text-underline-offset: 0.22em; }
+    a:hover { color: #fafafa; }
+    footer { color: #a1a1aa; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="block">
+      <h1 id="tk-heading">telekinesis</h1>
+      <p>TK is an AI coding agent for your terminal. Ask it to trace a bug, edit the files and run the tests in your repo.</p>
+    </header>
+    <section>
+      <h2>INSTALL</h2>
+      <pre>curl -fsSL https://tk.tsc.hk/install.sh | bash</pre>
+      <p class="sub">One binary for macOS or Linux (ARM64 and x86-64).</p>
+      <p><a href="https://github.com/softwarecorporation/telekinesis/releases/latest">Download the latest release</a> or verify its checksums.</p>
+    </section>
+    <section>
+      <h2>RUN</h2>
+      <div class="block">
+        <p>Sign in with your provider, then start a session in your repo.</p>
+        <pre>tk login openai
+tk</pre>
+        <p class="sub">Use <code>tk -c</code> to pick up where you left off.</p>
+      </div>
+    </section>
+    <section>
+      <h2>RUN ONE TASK</h2>
+      <pre>tk exec "Review my changes for missing tests"</pre>
+      <p class="sub">TK prints the answer and exits. Use this in scripts or CI.</p>
+    </section>
+    <section>
+      <h2>MODELS</h2>
+      <p>Use one model for everything or <a href="https://github.com/softwarecorporation/telekinesis/blob/v0.6.29/docs/MODEL_MODE.md">choose separate models</a> for the main agent, background workers and a second opinion.</p>
+    </section>
+    <section>
+      <h2>CLI PERFORMANCE</h2>
+      <p>How long does each CLI take to start, print one reply and exit? We used a local server with scripted replies to exclude model latency.</p>
+      <table aria-label="Local reply, medians of 15 runs">
+        <thead><tr><th>CLI</th><th>Elapsed</th><th>CPU time</th><th>Peak RSS</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">TK</th><td>6.0 ms</td><td>4.5 ms</td><td>5.9 MiB</td></tr>
+          <tr><th scope="row">FX</th><td>22.1 ms</td><td>9.4 ms</td><td>6.4 MiB</td></tr>
+          <tr><th scope="row">Codex CLI</th><td>156.4 ms</td><td>156.6 ms</td><td>75.1 MiB</td></tr>
+          <tr><th scope="row">Pi</th><td>697.2 ms</td><td>870.6 ms</td><td>173.0 MiB</td></tr>
+          <tr><th scope="row">OpenCode</th><td>759.3 ms</td><td>1254.1 ms</td><td>345.1 MiB</td></tr>
+        </tbody>
+      </table>
+      <p class="sub">Median of 15 runs on an Apple M5 Pro using the TK 0.6.29 download. TK finished first and used the least memory in this test.</p>
+    </section>
+    <section>
+      <h2>TK AND FX</h2>
+      <p>FX printed its version first. TK finished the reply and the file read sooner.</p>
+      <table aria-label="Local timings for TK and FX 0.0.5">
+        <thead><tr><th>CLI</th><th>Version</th><th>Reply</th><th>File read</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">TK</th><td>3.15 ms</td><td>5.22 ms</td><td>6.19 ms</td></tr>
+          <tr><th scope="row">FX 0.0.5</th><td>2.94 ms</td><td>21.47 ms</td><td>34.18 ms</td></tr>
+        </tbody>
+      </table>
+      <p class="sub">Median of 30 separate runs on the same Mac with TK 0.6.29. A local server requested a file read and checked the contents. Timings include launch and exit, without model latency.</p>
+    </section>
+    <section>
+      <h2>FIVE CLIS, ONE MODEL</h2>
+      <p>We ran nine HumanEval problems through each CLI with GLM-5.3. Each got one attempt per problem, without tools.</p>
+      <table aria-label="HumanEval sample with GLM-5.3">
+        <thead><tr><th>CLI</th><th>Passed</th><th>Indent fixed</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">TK 0.6.28</th><td>5/9</td><td>9/9</td></tr>
+          <tr><th scope="row">FX</th><td>9/9</td><td>9/9</td></tr>
+          <tr><th scope="row">Pi</th><td>9/9</td><td>9/9</td></tr>
+          <tr><th scope="row">Codex CLI</th><td>8/9</td><td>8/9</td></tr>
+          <tr><th scope="row">OpenCode</th><td>6/9</td><td>7/9</td></tr>
+        </tbody>
+      </table>
+      <p class="sub">TK 0.6.28 stripped the first line’s indentation. Restoring it made all four failures pass. Version 0.6.29 fixes that bug. We haven’t rerun this nine-problem sample with the new version.</p>
+    </section>
+    <section>
+      <h2>HUMANEVAL</h2>
+      <p>We tested the models directly on 164 Python programming problems. Each model had one attempt per problem.</p>
+      <table aria-label="HumanEval pass at one and indentation sensitivity">
+        <thead><tr><th>Model</th><th>Pass@1</th><th>Indent fixed</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">GLM-5.3</th><td>154/164</td><td>154/164</td></tr>
+          <tr><th scope="row">GLM-5.3 Flash</th><td>115/164</td><td>150/164</td></tr>
+        </tbody>
+      </table>
+      <p class="sub">Changing only indentation made 35 more Flash answers pass. The last column shows that separate check on the same answers.</p>
+      <a href="https://github.com/softwarecorporation/telekinesis/tree/33d305a4ae55bb0083143b65e9de5e0fe995caab/bench">See versions, methods and raw results</a>
+    </section>
+    <section>
+      <h2>DEMO</h2>
+      <a href="/demo/">Try TK in your browser</a>
+    </section>
+    <section>
+      <h2>SOURCE</h2>
+      <div class="block">
+        <a href="https://github.com/softwarecorporation/telekinesis">Telekinesis on GitHub</a>
+        <a href="https://tsc.hk">Software Corporation (Hong Kong)</a>
+      </div>
+    </section>
+    <footer>MPL-2.0</footer>
+  </main>
+</body>
+</html>

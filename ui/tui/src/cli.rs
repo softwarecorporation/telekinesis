@@ -15,10 +15,12 @@ pub enum Command {
     Help,
     Version,
     Exec(ExecArgs),
+    Auto(ExecArgs),
     #[cfg(feature = "acp")]
     Acp(AcpArgs),
     Tui {
         continue_session: bool,
+        approval_bypass: Option<bool>,
     },
     Headless(ExecArgs),
 }
@@ -28,19 +30,24 @@ pub fn is_continue_arg(arg: &str) -> bool {
 }
 
 pub fn parse_exec_args(args: &[String]) -> Result<ExecArgs, String> {
-    parse_run_args(args, true)
-}
-
-pub fn parse_implicit_args(args: &[String]) -> Result<ExecArgs, String> {
     parse_run_args(args, false)
 }
 
-fn parse_run_args(args: &[String], allow_prompt: bool) -> Result<ExecArgs, String> {
+pub fn parse_implicit_args(args: &[String]) -> Result<ExecArgs, String> {
+    parse_run_args(args, true)
+}
+
+fn parse_run_args(args: &[String], join_prompt: bool) -> Result<ExecArgs, String> {
     let mut parsed = ExecArgs::default();
+    let mut prompt_words = Vec::new();
+    let mut stdin_requested = false;
+    let mut parse_flags = true;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
         match arg {
+            _ if !parse_flags => prompt_words.push(arg),
+            "--" => parse_flags = false,
             "--help" | "-h" => parsed.help = true,
             "--json" => parsed.json = true,
             "--no-yolo" => parsed.no_yolo = true,
@@ -101,22 +108,25 @@ fn parse_run_args(args: &[String], allow_prompt: bool) -> Result<ExecArgs, Strin
                 }
                 parsed.investigate_model = Some(model.clone());
             }
-            "-" if allow_prompt => parsed.prompt = None,
-            _ if is_continue_arg(arg) => {}
+            "-" => stdin_requested = true,
+            _ if is_continue_arg(arg) => {
+                return Err("Use tk -c in a terminal without a prompt to resume a session".into());
+            }
             _ if arg.starts_with("--") => return Err(format!("Unknown option: {arg}")),
-            _ if allow_prompt => {
-                if parsed.prompt.is_some() {
-                    return Err(format!("Unexpected extra argument: {arg}"));
-                }
-                parsed.prompt = Some(arg.to_string());
-            }
-            _ => {
-                return Err(format!(
-                    "Unexpected extra argument: {arg}; pipe a prompt on stdin or use tk exec"
-                ));
-            }
+            _ => prompt_words.push(arg),
+        }
+        if !join_prompt && prompt_words.len() > 1 {
+            return Err(format!("Unexpected extra argument: {arg}"));
         }
         index += 1;
+    }
+    if !prompt_words.is_empty() {
+        if stdin_requested {
+            return Err(
+                "Use - alone for stdin, or -- before a prompt containing a literal -".into(),
+            );
+        }
+        parsed.prompt = Some(prompt_words.join(" "));
     }
     Ok(parsed)
 }
@@ -139,11 +149,38 @@ pub fn parse_command(args: &[String], interactive: bool) -> Result<Command, Stri
             }
         }
         Some("--help") | Some("-h") => Ok(Command::Help),
-        Some("--version") => Ok(Command::Version),
-        _ if interactive => Ok(Command::Tui {
-            continue_session: rest.iter().any(|arg| is_continue_arg(arg)),
-        }),
-        _ => Ok(Command::Headless(parse_implicit_args(rest)?)),
+        Some("--version" | "-v") => Ok(Command::Version),
+        _ if interactive
+            && rest.iter().all(|arg| {
+                is_continue_arg(arg) || matches!(arg.as_str(), "--yolo" | "--no-yolo")
+            }) =>
+        {
+            let mut approval_bypass = None;
+            for arg in rest {
+                let bypass = match arg.as_str() {
+                    "--yolo" => true,
+                    "--no-yolo" => false,
+                    _ if is_continue_arg(arg) => continue,
+                    _ => return Err(format!("Unknown interactive option: {arg}")),
+                };
+                if approval_bypass.is_some_and(|previous| previous != bypass) {
+                    return Err("--yolo conflicts with --no-yolo".into());
+                }
+                approval_bypass = Some(bypass);
+            }
+            Ok(Command::Tui {
+                continue_session: rest.iter().any(|arg| is_continue_arg(arg)),
+                approval_bypass,
+            })
+        }
+        _ => {
+            let exec = parse_implicit_args(rest)?;
+            if interactive && exec.prompt.is_some() {
+                Ok(Command::Auto(exec))
+            } else {
+                Ok(Command::Headless(exec))
+            }
+        }
     }
 }
 
@@ -152,7 +189,12 @@ pub fn print_help() {
     println!();
     println!("USAGE:");
     println!("  tk              Start interactive TUI");
+    println!("  tk <prompt...>  Automatically choose interactive or one-shot on a terminal");
+    println!("                   Without a terminal, run headlessly; quotes are optional");
+    println!("                   Accepts exec flags; use -- before prompts starting with --");
     println!("  tk -c           Continue newest session for this project");
+    println!("  tk --yolo       Interactive bypass of Ask prompts (policy/scope still enforced)");
+    println!("  tk --no-yolo    Interactive ask mode; overrides TK_TOOL_APPROVAL=bypass");
     println!("  tk exec \"<prompt>\"   Run one turn headlessly, final text on stdout");
     println!("                       (prompt from stdin with `-`; --json, --cwd <dir>, --provider <id>, --model <name>,");
     println!(
@@ -192,7 +234,7 @@ pub fn print_help() {
     println!(
         "  TK_EFFORT           exec reasoning effort if --effort/--thinking omitted (default low)"
     );
-    println!("  TK_TOOL_APPROVAL    bypass = TUI auto-approves every tool call (default: ask y/n)");
+    println!("  TK_TOOL_APPROVAL    ask = TUI y/n prompts; bypass = automatic approval (default)");
     println!("  TK_PLAN_APPROVAL    ask to gate whole-turn plans (default: bypass)");
     println!("  TK_TOOL_PROFILE     minimal, coding, or full tool registry");
     println!("  TK_MAX_TURNS        cap tool-loop iterations (default 50, max 1000)");
@@ -215,6 +257,8 @@ pub fn print_help() {
     println!("  F1           Show help");
     println!("  ←/→          Move cursor · Ctrl/Alt+←/→ word · Home/End line");
     println!("  Ctrl+A/E/K/U/W  Line editing (start/end, delete to end/start, delete word)");
+    println!("  Tab          Complete command or file");
+    println!("  Shift+` (~)  At empty idle prompt, toggle Ask");
     println!("  Shift+Tab    Cycle reasoning effort");
     println!("  Alt+Shift+←/→ Cycle agent scope");
     println!("  Up/Down      Input history");
@@ -222,12 +266,51 @@ pub fn print_help() {
     println!("  Home/End     Jump to top/bottom of chat");
 }
 
+// A usage error can occur before the parser reaches --json.
+fn requests_exec_json(args: &[String]) -> bool {
+    if args.first().is_some_and(|arg| arg == "acp") {
+        return false;
+    }
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => break,
+            "--json" => return true,
+            "--effort"
+            | "--thinking"
+            | "--model"
+            | "--provider"
+            | "--cwd"
+            | "--smol-model"
+            | "--investigate-model" => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn needs_interactive_host(
+    exec: &ExecArgs,
+    cloud_configured: bool,
+    tool: Result<String, std::env::VarError>,
+    plan: Result<String, std::env::VarError>,
+) -> bool {
+    // Help and explicit JSON output aren't presentation choices for the model.
+    !exec.help
+        && !exec.json
+        && (cloud_configured
+            || exec.no_yolo
+            || !crate::channel_approver::bypass_from_env(tool)
+            || !matches!(
+                plan.as_deref(),
+                Err(std::env::VarError::NotPresent) | Ok("off" | "disabled" | "bypass")
+            ))
+}
+
 pub fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--version") {
-        println!("tk {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     match parse_command(&args, interactive) {
         Ok(Command::Login { provider }) => run_login(provider.as_deref()),
@@ -239,14 +322,33 @@ pub fn run() -> anyhow::Result<()> {
             println!("tk {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Ok(Command::Exec(exec)) => run_exec(exec),
+        Ok(Command::Exec(exec) | Command::Headless(exec)) => run_exec(exec),
+        Ok(Command::Auto(mut exec))
+            if needs_interactive_host(
+                &exec,
+                crate::exec::cloud_target().is_some(),
+                std::env::var("TK_TOOL_APPROVAL"),
+                std::env::var("TK_PLAN_APPROVAL"),
+            ) =>
+        {
+            exec.provider = crate::exec::requested_provider(exec.provider.as_deref());
+            crate::tui::run_tui_prompt(exec)
+        }
+        Ok(Command::Auto(exec)) => crate::models::EXEC_LISTING
+            .sync_scope(Default::default(), || crate::auto::run_auto(exec)),
         #[cfg(feature = "acp")]
         Ok(Command::Acp(acp)) => run_acp(acp),
-        Ok(Command::Tui { continue_session }) => run_tui(continue_session),
-        Ok(Command::Headless(exec)) => run_exec(exec),
+        Ok(Command::Tui {
+            continue_session,
+            approval_bypass,
+        }) => run_tui(continue_session, approval_bypass),
         Err(message) => {
             eprintln!("error: {message}");
-            print_help();
+            if requests_exec_json(&args[1..]) {
+                crate::exec::print_json_failure(&message, None);
+            } else {
+                print_help();
+            }
             std::process::exit(2);
         }
     }
@@ -363,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn implicit_headless_reads_flags_not_leftover_words() {
+    fn implicit_headless_reads_flags_without_requiring_a_prompt() {
         let parsed = parse_implicit_args(&[
             "--json".into(),
             "--cwd".into(),
@@ -375,15 +477,28 @@ mod tests {
         assert!(parsed.no_yolo);
         assert_eq!(parsed.cwd, Some(PathBuf::from("/tmp")));
         assert_eq!(parsed.prompt, None);
-        assert!(parse_implicit_args(&["hello".into()]).is_err());
-        assert!(parse_implicit_args(&["-c".into()])
-            .unwrap()
-            .prompt
-            .is_none());
-        assert!(parse_implicit_args(&["--continue".into()])
-            .unwrap()
-            .prompt
-            .is_none());
+        assert_eq!(
+            parse_implicit_args(&["hello".into()])
+                .unwrap()
+                .prompt
+                .as_deref(),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn never_discard_prompt_words_or_resume_intent() {
+        for tty in [true, false] {
+            for input in [
+                vec!["do", "not", "-", "delete", "files"],
+                vec!["exec", "-", "delete files"],
+                vec!["-c", "finish", "it"],
+                vec!["exec", "--continue", "finish"],
+            ] {
+                assert!(parse_command(&args(&input), tty).is_err());
+            }
+        }
+        assert!(parse_command(&args(&["-c"]), false).is_err());
     }
 
     #[test]
@@ -397,7 +512,8 @@ mod tests {
         assert!(matches!(
             parse_command(&args(&["-c"]), true).unwrap(),
             Command::Tui {
-                continue_session: true
+                continue_session: true,
+                approval_bypass: None,
             }
         ));
         assert!(matches!(
@@ -413,6 +529,155 @@ mod tests {
             parse_command(&args(&["acp", "--no-yolo", "--cwd", "/tmp"]), true).unwrap(),
             Command::Acp(acp) if acp.no_yolo && acp.cwd == Some(PathBuf::from("/tmp"))
         ));
+    }
+
+    #[test]
+    fn interactive_approval_flags_are_explicit_and_conflicts_fail() {
+        for (flags, expected) in [
+            (vec![], None),
+            (vec!["--yolo"], Some(true)),
+            (vec!["--no-yolo"], Some(false)),
+            (vec!["-c", "--yolo"], Some(true)),
+            (vec!["--yolo", "--yolo"], Some(true)),
+        ] {
+            assert!(matches!(parse_command(&args(&flags), true).unwrap(),
+                Command::Tui { approval_bypass, .. } if approval_bypass == expected));
+        }
+        for flags in [
+            vec!["--yolo", "--no-yolo"],
+            vec!["--no-yolo", "--yolo"],
+            vec!["--typo"],
+        ] {
+            assert!(parse_command(&args(&flags), true).is_err());
+        }
+    }
+
+    #[test]
+    fn cloud_configuration_prevents_automatic_presentation_but_not_explicit_exec() {
+        use std::env::VarError::NotPresent;
+        let exec = parse_implicit_args(&["hello".into()]).unwrap();
+        assert!(needs_interactive_host(
+            &exec,
+            true,
+            Err(NotPresent),
+            Err(NotPresent)
+        ));
+        assert!(matches!(
+            parse_command(&args(&["exec", "hello"]), true),
+            Ok(Command::Exec(_))
+        ));
+    }
+
+    #[test]
+    fn approval_gates_precede_automatic_presentation() {
+        use std::env::VarError::{NotPresent, NotUnicode};
+        let mut exec = parse_implicit_args(&["hello".into()]).unwrap();
+        assert!(!needs_interactive_host(
+            &exec,
+            false,
+            Err(NotPresent),
+            Err(NotPresent)
+        ));
+        for plan in ["off", "disabled", "bypass"] {
+            assert!(!needs_interactive_host(
+                &exec,
+                false,
+                Ok(" BYPASS ".into()),
+                Ok(plan.into())
+            ));
+        }
+        for value in [
+            Ok("ask".into()),
+            Ok("on".into()),
+            Ok("".into()),
+            Ok("invalid".into()),
+            Err(NotUnicode(Default::default())),
+        ] {
+            assert!(needs_interactive_host(
+                &exec,
+                false,
+                value.clone(),
+                Err(NotPresent)
+            ));
+            assert!(needs_interactive_host(&exec, false, Err(NotPresent), value));
+        }
+        exec.no_yolo = true;
+        assert!(needs_interactive_host(
+            &exec,
+            false,
+            Ok("bypass".into()),
+            Err(NotPresent)
+        ));
+    }
+
+    #[test]
+    fn implicit_prompts_route_by_terminal_and_join_only_positional_words() {
+        for words in [vec!["say hi"], vec!["say", "hi"]] {
+            assert!(matches!(parse_command(&args(&words), true).unwrap(),
+                Command::Auto(exec) if exec.prompt.as_deref() == Some("say hi")));
+            assert!(matches!(parse_command(&args(&words), false).unwrap(),
+                Command::Headless(exec) if exec.prompt.as_deref() == Some("say hi")));
+        }
+        assert!(matches!(
+            parse_command(&args(&["--cwd", "/tmp", "say", "--model", "grok", "hi", "--no-yolo"]), true).unwrap(),
+            Command::Auto(exec) if exec.prompt.as_deref() == Some("say hi")
+                && exec.cwd == Some(PathBuf::from("/tmp"))
+                && exec.model.as_deref() == Some("grok") && exec.no_yolo
+        ));
+        for words in [
+            vec!["say", "--unknown"],
+            vec!["say", "--model"],
+            vec!["say", "--effort"],
+        ] {
+            assert!(parse_command(&args(&words), true).is_err());
+        }
+    }
+
+    #[test]
+    fn end_of_options_preserves_flag_like_prompt_words() {
+        for interactive in [true, false] {
+            let command = parse_command(
+                &args(&["--", "--version", "--help", "-c", "-"]),
+                interactive,
+            )
+            .unwrap();
+            let exec = match command {
+                Command::Auto(exec) | Command::Headless(exec) => exec,
+                other => panic!("Unexpected command: {other:?}"),
+            };
+            assert_eq!(exec.prompt.as_deref(), Some("--version --help -c -"));
+            assert!(!exec.help);
+        }
+        assert_eq!(
+            parse_exec_args(&["--".into(), "--help".into()])
+                .unwrap()
+                .prompt
+                .as_deref(),
+            Some("--help")
+        );
+        assert!(parse_exec_args(&["--".into(), "a".into(), "b".into()]).is_err());
+    }
+
+    #[test]
+    fn explicit_exec_and_stdin_only_runs_do_not_choose_auto() {
+        for interactive in [true, false] {
+            assert!(
+                matches!(parse_command(&args(&["exec", "say hi"]), interactive).unwrap(),
+                Command::Exec(exec) if exec.prompt.as_deref() == Some("say hi"))
+            );
+            assert!(parse_command(&args(&["exec", "say", "hi"]), interactive).is_err());
+            for words in [
+                vec!["--json"],
+                vec!["--cwd", "/tmp"],
+                vec!["-", "--no-yolo"],
+            ] {
+                assert!(matches!(parse_command(&args(&words), interactive).unwrap(),
+                    Command::Headless(exec) if exec.prompt.is_none()));
+            }
+        }
+        assert!(
+            matches!(parse_command(&args(&[]), false).unwrap(), Command::Headless(exec) if exec.prompt.is_none())
+        );
     }
 
     #[test]

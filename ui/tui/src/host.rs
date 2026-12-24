@@ -143,16 +143,26 @@ pub(crate) fn build_agent(
     model_registry: ModelRegistry,
     mcp: &[McpToolSpec],
 ) -> (Agent, Arc<ParkingMutex<SubagentManager>>) {
+    let (mut agent, manager) =
+        build_session(provider, model, effort, workspace, model_registry, mcp);
+    load_skills(&mut agent);
+    (agent, manager)
+}
+
+pub(crate) fn build_session(
+    provider: Option<Arc<dyn Provider>>,
+    model: &str,
+    effort: &str,
+    workspace: PathBuf,
+    model_registry: ModelRegistry,
+    mcp: &[McpToolSpec],
+) -> (Agent, Arc<ParkingMutex<SubagentManager>>) {
     let mut agent = Agent::new();
     let mut model_registry = model_registry;
     if let Some(provider) = &provider {
         model_registry.register(host_model_info(provider.id(), model));
     }
     agent.set_model_registry(model_registry);
-    agent.set_system_prompt(crate::memory::inject_pager(
-        include_str!("../SYSTEM_PROMPT.md"),
-        &workspace,
-    ));
     let mut subagent = SubagentManager::new().with_model(model.to_string());
     if let Some(provider) = &provider {
         subagent = subagent.with_provider(provider.clone());
@@ -174,13 +184,16 @@ pub(crate) fn build_agent(
     }
     agent.set_policy(product_policy::tele_coding_policy());
     apply_scope(&mut agent, Scope::Coding);
-    attach_optional_engine(&mut agent);
     isolate_agent(&mut agent);
     (agent, subagent_manager)
 }
 
-fn attach_optional_engine(agent: &mut Agent) {
+pub(crate) fn load_skills(agent: &mut Agent) {
     let _ = &agent;
+    #[cfg(feature = "skills")]
+    if agent.skill_engine.is_some() {
+        return;
+    }
     #[cfg(feature = "skills")]
     if let Some(home) = dirs::home_dir() {
         let mut engine = rx4::SkillEngine::new(home.join(".agents").join("skills"));
@@ -194,12 +207,6 @@ fn attach_optional_engine(agent: &mut Agent) {
             agent.set_skill_registry(reg);
             agent.set_skill_engine(engine);
         }
-    }
-    #[cfg(feature = "graph-memory")]
-    {
-        // Fresh in-memory graph per agent; never load a shared persist file.
-        agent.set_graph_memory(rx4::GraphMemory::new());
-        agent.enable_auto_dream(true);
     }
 }
 
