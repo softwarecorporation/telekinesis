@@ -1448,13 +1448,11 @@ fn subscribe_agent_events(
     agent: &mut rx4::Agent,
     tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let messages = agent.messages_handle();
-    // rx4 records sanitized steering between TurnStart (after any background
-    // deliveries) and MessageStart. Observe that range synchronously so Pi
-    // records only consumed input, after tool results and before the response.
-    let round_start = AtomicUsize::new(0);
+    let steering_tx = tx.clone();
+    agent.on_steering(move |text| {
+        let _ = steering_tx.send(AppEvent::UserPrompt(text));
+    });
     agent.subscribe(move |event: &Rx4Event| {
         match event {
             Rx4Event::AgentStart => {
@@ -1462,23 +1460,10 @@ fn subscribe_agent_events(
                     let _ = tx.send(AppEvent::UserPrompt(user.content.clone()));
                 }
             }
-            Rx4Event::TurnStart { .. } => {
-                round_start.store(messages.read().len(), Ordering::Relaxed)
-            }
             Rx4Event::BackgroundResultArrived { .. } => {
                 let live = messages.read();
-                round_start.store(live.len(), Ordering::Relaxed);
                 if let Some(message) = live.last().cloned() {
                     let _ = tx.send(AppEvent::BackgroundMessage(message));
-                }
-            }
-            Rx4Event::MessageStart {
-                role: Role::Assistant,
-            } => {
-                let live = messages.read();
-                let start = round_start.swap(live.len(), Ordering::Relaxed);
-                for user in live.iter().skip(start).filter(|m| m.role == Role::User) {
-                    let _ = tx.send(AppEvent::UserPrompt(user.content.clone()));
                 }
             }
             _ => {}
