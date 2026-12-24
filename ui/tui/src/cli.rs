@@ -295,7 +295,14 @@ pub fn run() -> anyhow::Result<()> {
             continue_session,
             approval_bypass,
         }) => run_tui(continue_session, approval_bypass),
-        Ok(Command::Headless(exec)) => run_exec(exec),
+        Ok(Command::Headless(exec)) => {
+            use std::io::Read;
+            let mut stdin = std::io::stdin();
+            if exec.prompt.is_some() && !stdin.is_terminal() && stdin.read(&mut [0])? != 0 {
+                anyhow::bail!("Provide a prompt as arguments or on stdin, not both");
+            }
+            run_exec(exec)
+        }
         Err(message) => {
             eprintln!("error: {message}");
             print_help();
