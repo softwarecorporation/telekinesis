@@ -9,6 +9,17 @@ use crate::providers::{ZAI_DEFAULT_MODEL, ZAI_MODELS};
 
 pub(crate) mod roles;
 
+// The router and exec can use different runtimes, but they belong to the
+// same CLI invocation. Never share an account listing across invocations.
+tokio::task_local! {
+    pub(crate) static EXEC_LISTING: std::cell::RefCell<ModelRegistry>;
+}
+
+fn remember_discovered(info: ModelInfo) -> ModelInfo {
+    let _ = EXEC_LISTING.try_with(|listing| listing.borrow_mut().register(info.clone()));
+    info
+}
+
 pub(crate) const GPT_5_CONTEXT_WINDOW: usize = 1_050_000;
 
 // Verified against models.dev/api.json, 2026-12-15. Live account listings
@@ -121,7 +132,7 @@ pub(crate) fn codex_model_infos(value: &serde_json::Value) -> Vec<ModelInfo> {
                 .any(|modality| modality == "image");
             info.supports_reasoning = !entry.supported_reasoning_levels.is_empty();
             info.supports_reasoning_effort = info.supports_reasoning;
-            info
+            remember_discovered(info)
         })
         .collect()
 }
@@ -239,6 +250,70 @@ pub(crate) fn host_model_info(provider: &str, id: &str) -> ModelInfo {
         || id.starts_with("gpt-5");
     info.supports_reasoning_effort = info.supports_reasoning;
     info
+}
+
+/// Role caches contain IDs, not capabilities. Resolve the exact selected ID
+/// (also for --model), without adding other account models to exec's registry.
+pub(crate) async fn exec_model_info(provider: &str, id: &str) -> ModelInfo {
+    if let Ok(Some(info)) =
+        EXEC_LISTING.try_with(|listing| listing.borrow().get_for_provider(provider, id).cloned())
+    {
+        return info;
+    }
+    let mut info = host_model_info(provider, id);
+    let source = match provider {
+        "openai-codex" => "openai",
+        "zai" => "zai-coding-plan",
+        _ => provider,
+    };
+    if let Some(cache) = read_public_cache(source) {
+        if let Some(model) = cache.provider.models.get(id) {
+            apply_models_dev(&mut info, model);
+        }
+    }
+    if info.supports_reasoning_effort {
+        return info;
+    }
+    let lookup = async {
+        use crate::providers::{oauth_provider, saved_token_async};
+        if let Some(target) = live_models_targets(&[provider.to_string()]).pop() {
+            let (_, entries) = live_entries(target).await;
+            let entry = entries
+                .iter()
+                .find(|entry| entry["id"].as_str() == Some(id))?;
+            let mut live = info.clone();
+            apply_live_metadata(&mut live, entry);
+            return Some(live);
+        }
+        let login = match provider {
+            "openai-codex" => "openai",
+            "anthropic" => "claude",
+            "google" => "gemini",
+            "xai" => "grok",
+            _ => return None,
+        };
+        let token = saved_token_async(login).await?;
+        if provider == "openai-codex" {
+            let account = rs_ai_oauth::codex::ChatGptCodexClient::new(token.clone())
+                .account_id()
+                .map(str::to_owned);
+            return fetch_codex_models(token, account)
+                .await
+                .into_iter()
+                .find(|model| model.id == id);
+        }
+        let model = rs_ai_oauth::fetch_models_async(oauth_provider(login)?, &token)
+            .await
+            .ok()?
+            .into_iter()
+            .find(|model| model.id == id)?;
+        Some(oauth_model_info(provider, model))
+    };
+    tokio::time::timeout(std::time::Duration::from_millis(1500), lookup)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(info)
 }
 
 /// A configured provider that publishes a live `/models` listing.
@@ -390,7 +465,7 @@ fn live_infos_with_metadata(
                 .cloned()
                 .unwrap_or_else(|| host_model_info(provider, id));
             apply_live_metadata(&mut info, &entry);
-            Some(info)
+            Some(remember_discovered(info))
         })
         .collect()
 }
@@ -1135,7 +1210,7 @@ pub(crate) fn oauth_model_info(provider: &str, model: rs_ai_oauth::ModelInfo) ->
             .iter()
             .any(|parameter| matches!(parameter.as_str(), "reasoning" | "include_reasoning"));
     info.supports_reasoning_effort = info.supports_reasoning;
-    info
+    remember_discovered(info)
 }
 
 pub(crate) fn openrouter_model_info(value: &serde_json::Value) -> Option<ModelInfo> {
@@ -1739,6 +1814,25 @@ tools = { supported = true }
         assert_eq!(info.context_window, 200_000);
         assert!(info.supports_tools);
         assert!(!info.supports_vision);
+    }
+
+    #[test]
+    fn exec_retains_account_effort_for_new_models_without_leaking_between_runs() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let id = "gpt-6.2-sol";
+        assert!(!host_model_info("openai-codex", id).supports_reasoning_effort);
+        for supported in [true, false] {
+            EXEC_LISTING.sync_scope(Default::default(), || {
+                assert!(EXEC_LISTING.with(|listing| listing.borrow().get(id).is_none()));
+                let levels = if supported { vec![serde_json::json!({"effort":"high"})] } else { vec![] };
+                codex_model_infos(&serde_json::json!({"models":[{"slug":id, "supported_reasoning_levels":levels}]}));
+                let selected = rt.block_on(exec_model_info("openai-codex", id));
+                assert_eq!(selected.supports_reasoning_effort, supported);
+            });
+        }
     }
 
     #[test]
