@@ -299,19 +299,21 @@ pub(crate) fn handle_slash_command(
                     .map(|(i, text)| format!("{}. {text}", i + 1))
                     .collect::<Vec<_>>()
                     .join("\n");
-                push_system_message(
-                    app,
-                    format!("Queued follow-ups:\n{rows}\n/queue undo · /queue clear"),
-                );
+                let actions = "/queue undo · /queue clear · /queue resume";
+                push_system_message(app, format!("Queued follow-ups:\n{rows}\n{actions}"));
             }
-            "" | "list" | "undo" | "clear" if app.queued_prompts.is_empty() => {
+            "" | "list" | "undo" | "clear" | "resume" if app.queued_prompts.is_empty() => {
                 push_system_message(app, "Queue is empty.");
             }
             "undo" => {
                 app.take_back_prompt();
             }
             "clear" => app.clear_queue(),
-            _ => push_system_message(app, "Usage: /queue [list|undo|clear]"),
+            "resume" => {
+                app.queue_paused = false;
+                app.dispatch_next(agent, tx);
+            }
+            _ => push_system_message(app, "Usage: /queue [list|undo|clear|resume]"),
         },
         "/clear" => {
             if let Some(a) = &app.agent {
@@ -370,7 +372,7 @@ pub(crate) fn handle_slash_command(
                     /clear — reset conversation\n\
                     /cost — show cost\n\
                     /usage — local usage stats\n\
-                    /queue [list|undo|clear] — manage follow-ups\n\
+                    /queue [list|undo|clear|resume] — manage follow-ups\n\
                     /commands [name] — command help\n\
                     /help — this message\n\
                     /quit (/exit) — exit\n\n\

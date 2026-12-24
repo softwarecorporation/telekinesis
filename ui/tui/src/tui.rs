@@ -1034,7 +1034,9 @@ fn run_tui_with_prompt(
                             }
                         }
                         (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-                            if app.busy || !app.queued_prompts.is_empty() {
+                            if app.busy
+                                || (app.providers_connecting && !app.queued_prompts.is_empty())
+                            {
                                 app.cancel_turn();
                             } else if !app.input.is_empty() {
                                 // pi convention: Ctrl+C clears the draft first,
@@ -1087,7 +1089,10 @@ fn run_tui_with_prompt(
                             app.selecting_model = false;
                             app.clear_input();
                         }
-                        (KeyCode::Esc, _) if app.busy || !app.queued_prompts.is_empty() => {
+                        (KeyCode::Esc, _)
+                            if app.busy
+                                || (app.providers_connecting && !app.queued_prompts.is_empty()) =>
+                        {
                             app.cancel_turn();
                         }
                         (KeyCode::Esc, _)
@@ -1443,14 +1448,40 @@ fn subscribe_agent_events(
     agent: &mut rx4::Agent,
     tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let messages = agent.messages_handle();
+    // rx4 records sanitized steering between TurnStart (after any background
+    // deliveries) and MessageStart. Observe that range synchronously so Pi
+    // records only consumed input, after tool results and before the response.
+    let round_start = AtomicUsize::new(0);
     agent.subscribe(move |event: &Rx4Event| {
-        if matches!(event, Rx4Event::BackgroundResultArrived { .. }) {
-            // Rotary records this user message immediately before emitting the
-            // event. Capture it synchronously, before the engine can advance.
-            if let Some(message) = messages.read().last().cloned() {
-                let _ = tx.send(AppEvent::BackgroundMessage(message));
+        match event {
+            Rx4Event::AgentStart => {
+                if let Some(user) = messages.read().last().filter(|m| m.role == Role::User) {
+                    let _ = tx.send(AppEvent::UserPrompt(user.content.clone()));
+                }
             }
+            Rx4Event::TurnStart { .. } => {
+                round_start.store(messages.read().len(), Ordering::Relaxed)
+            }
+            Rx4Event::BackgroundResultArrived { .. } => {
+                let live = messages.read();
+                round_start.store(live.len(), Ordering::Relaxed);
+                if let Some(message) = live.last().cloned() {
+                    let _ = tx.send(AppEvent::BackgroundMessage(message));
+                }
+            }
+            Rx4Event::MessageStart {
+                role: Role::Assistant,
+            } => {
+                let live = messages.read();
+                let start = round_start.swap(live.len(), Ordering::Relaxed);
+                for user in live.iter().skip(start).filter(|m| m.role == Role::User) {
+                    let _ = tx.send(AppEvent::UserPrompt(user.content.clone()));
+                }
+            }
+            _ => {}
         }
         let _ = tx.send(AppEvent::Rx4(event.clone()));
     });
@@ -1503,21 +1534,38 @@ mod tests {
         let (requests, mut calls) = mpsc::unbounded_channel();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut engine = rx4::Agent::new();
+        let dir = tempfile::tempdir().unwrap();
+        engine.set_workspace_root(dir.path());
+        subscribe_agent_events(&mut engine, tx.clone());
         let tools = ToolRegistry::new();
+        let (finish, wait) = oneshot::channel();
+        let wait = parking_lot::Mutex::new(Some(wait));
         tools.register(
             ToolDefinition::new_boxed(
                 "noop",
                 "fixture",
                 "{}",
-                Box::new(|_, _| Box::pin(async { ToolResult::ok("noop", "ok") })),
+                Box::new(move |_, _| {
+                    let wait = wait.lock().take().unwrap();
+                    Box::pin(async move {
+                        wait.await.unwrap();
+                        ToolResult::ok("noop", "ok")
+                    })
+                }),
             )
             .with_effect(ToolEffect::Read),
         );
         engine.set_tools(tools);
         engine.set_policy(rx4::permissions::Policy::full_access());
         engine.set_provider(Arc::new(PausedProvider(requests)));
+        engine.async_tools.enabled = false;
         let live = engine.messages_handle();
         let mut app = App::new();
+        #[cfg(feature = "pi-compat")]
+        {
+            app.session = Some((PiSession::new("/project", "paused"), dir.path().into()));
+        }
+        app.input_history.clear();
         app.steering = Some(crate::app::Steering::new(&engine));
         let agent = Arc::new(Mutex::new(engine));
         app.agent = Some(agent.clone());
@@ -1540,10 +1588,6 @@ mod tests {
             assert!(app.take_back_prompt());
             assert_eq!(app.input, "edit me");
             assert!(!app.take_back_prompt());
-            app.input = "steer".into();
-            busy_enter(&mut app, KeyModifiers::ALT, &agent, &tx);
-            assert_eq!(live.read().last().unwrap().content, "steer");
-            app.input = "unsubmitted".into();
             reply
                 .send(StreamEvent::ToolCall(ToolCall {
                     id: "1".into(),
@@ -1551,22 +1595,90 @@ mod tests {
                     arguments: "{}".into(),
                 }))
                 .unwrap();
-            for expected in ["steer", "second"] {
+            loop {
+                let event = rx.recv().await.unwrap();
+                let running = matches!(event, AppEvent::Rx4(Rx4Event::ToolExecutionStart(_)));
+                app.handle_event(event);
+                if running {
+                    break;
+                }
+            }
+            app.input = "steer password=fixture-value".into();
+            busy_enter(&mut app, KeyModifiers::ALT, &agent, &tx);
+            assert_eq!(live.read().last().unwrap().role, Role::Assistant);
+            assert_eq!(app.input_history, ["first"]);
+            finish.send(()).unwrap();
+            let safe = "steer [REDACTED:connection-string]";
+            for expected in [safe, "fallback one", "fallback two", "second"] {
                 let (users, reply) = calls.recv().await.unwrap();
                 assert_eq!(users.last().unwrap(), expected);
+                if expected == safe {
+                    let messages = live.read();
+                    assert_eq!(messages[messages.len() - 2].role, Role::Tool);
+                    drop(messages);
+                    // The next reply is final: neither steer can be consumed this turn.
+                    for text in ["fallback one", "fallback two"] {
+                        app.input = text.into();
+                        busy_enter(&mut app, KeyModifiers::ALT, &agent, &tx);
+                    }
+                    app.input = "unsubmitted".into();
+                }
                 reply.send(StreamEvent::Delta("ok".into())).unwrap();
-                app.handle_event(rx.recv().await.unwrap());
+                while app.busy {
+                    app.handle_event(rx.recv().await.unwrap());
+                }
                 app.dispatch_next(&agent, &tx);
             }
             let (users, _reply) = calls.recv().await.unwrap();
-            assert_eq!(users, ["first", "steer", "second", "third"]);
+            assert_eq!(
+                users,
+                [
+                    "first",
+                    safe,
+                    "fallback one",
+                    "fallback two",
+                    "second",
+                    "third"
+                ]
+            );
             assert_eq!(app.input, "unsubmitted");
             busy_enter(&mut app, KeyModifiers::NONE, &agent, &tx);
+            app.input = "cancelled steering".into();
+            busy_enter(&mut app, KeyModifiers::ALT, &agent, &tx);
             app.cancel_turn();
-            app.handle_event(rx.recv().await.unwrap());
+            while app.busy {
+                app.handle_event(rx.recv().await.unwrap());
+            }
             app.dispatch_next(&agent, &tx);
             assert!(!app.busy && app.queued_prompts.is_empty());
             assert!(calls.try_recv().is_err());
+            assert_eq!(
+                app.input_history.iter().rev().collect::<Vec<_>>(),
+                users.iter().collect::<Vec<_>>()
+            );
+            #[cfg(feature = "pi-compat")]
+            {
+                let path = app.session.as_ref().unwrap().0.jsonl_path(dir.path());
+                assert!(!std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("fixture-value"));
+                let session = PiSession::load_jsonl(&path).unwrap();
+                let mut restored = rx4::Agent::new();
+                restore_agent_session(&mut restored, &session).unwrap();
+                let restored = restored.messages_handle();
+                let messages = restored.read();
+                assert_eq!(messages[1].tool_calls[0].id, "1");
+                assert_eq!(messages[2].tool_call_id.as_deref(), Some("1"));
+                assert_eq!(messages[3].content, safe);
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter(|m| m.role == Role::User)
+                        .map(|m| &m.content)
+                        .collect::<Vec<_>>(),
+                    users.iter().collect::<Vec<_>>()
+                );
+            }
         })
         .await
         .unwrap();
@@ -1628,6 +1740,13 @@ mod tests {
         let guard = agent.lock().await;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new();
+        #[cfg(feature = "pi-compat")]
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(feature = "pi-compat")]
+        {
+            app.session = Some((PiSession::new("/project", "paused"), dir.path().into()));
+        }
+        app.input_history.clear();
         app.input = "first".into();
         app.submit_prompt(&agent, tx.clone());
         app.input = "queued".into();
@@ -1646,6 +1765,40 @@ mod tests {
         assert_eq!(app.input, "draft");
         assert!(!app.busy && app.queued_prompts.is_empty());
         assert!(agent.lock().await.messages_handle().read().is_empty());
+        assert!(app.input_history.is_empty());
+        #[cfg(feature = "pi-compat")]
+        assert_eq!(app.session.unwrap().0.message_count(), 0);
+    }
+
+    #[test]
+    fn queue_failure_pauses_unsaved_followups_until_explicit_resume() {
+        let engine = rx4::Agent::new();
+        let mut app = App::new();
+        app.steering = Some(crate::app::Steering::new(&engine));
+        let agent = Arc::new(Mutex::new(engine));
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        app.busy = true;
+        app.input = "follow-up".into();
+        busy_enter(&mut app, KeyModifiers::NONE, &agent, &tx);
+        app.input = "missed steer".into();
+        busy_enter(&mut app, KeyModifiers::ALT, &agent, &tx);
+        app.handle_event(AppEvent::PromptFailed {
+            prompt: "retry".into(),
+        });
+        app.handle_event(AppEvent::Idle);
+        app.dispatch_next(&agent, &tx);
+        assert!(app.queue_paused && !app.busy);
+        assert_eq!(app.input, "retry");
+        assert_eq!(app.queued_prompts, ["missed steer", "follow-up"]);
+        app.mcp_connecting = true;
+        app.submit_prompt(&agent, tx.clone());
+        assert_eq!(app.pending_mcp_prompt.take().as_deref(), Some("retry"));
+        app.handle_event(AppEvent::Idle);
+        app.dispatch_next(&agent, &tx);
+        assert!(!app.busy);
+        handle_slash_command(&mut app, "/queue resume", &agent, &tx);
+        assert_eq!(app.pending_mcp_prompt.as_deref(), Some("missed steer"));
+        assert_eq!(app.queued_prompts, ["follow-up"]);
     }
 
     #[test]
@@ -1781,8 +1934,7 @@ mod tests {
         for is_error in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let mut app = App::new();
-            let mut session = PiSession::new("/project", "recording-model");
-            session.append_message(Role::User, "Run both tools");
+            let session = PiSession::new("/project", "recording-model");
             app.session = Some((session, dir.path().to_path_buf()));
             let registry = ToolRegistry::new();
             for (name, delay) in [("slow", 100), ("fast", 0)] {

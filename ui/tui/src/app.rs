@@ -6,10 +6,10 @@ use std::time::Instant;
 use crepuscularity_tui::ratatui::text::Line;
 use crepuscularity_tui::{Template, TemplateContext, TemplateValue};
 use futures::StreamExt;
-use parking_lot::{Mutex as ParkingMutex, RwLock};
+use parking_lot::Mutex as ParkingMutex;
 use rx4::agent::{Agent, AgentError, Event as Rx4Event, ToolSource};
 use rx4::permissions::{Decision, PlanDecision, PlanProposal};
-use rx4::provider::{Message, Provider, Role};
+use rx4::provider::{Provider, Role};
 use rx4::subagent::{SubagentManager, SubagentStatus};
 use rx4::{ModelInfo, ModelRegistry, TodoState, TodoStatus};
 use tokio::sync::Mutex;
@@ -106,7 +106,7 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 28] = [
     ("/help", "list commands and keys"),
     ("/quit", "quit"),
     ("/exit", "quit"),
-    ("/queue", "list follow-ups, undo the last or clear all"),
+    ("/queue", "list, undo, clear or resume paused follow-ups"),
 ];
 
 pub(crate) fn slash_description(command: &str) -> &'static str {
@@ -648,8 +648,9 @@ pub(crate) struct App {
     /// Model preferred by prefs, applied once providers connect.
     #[allow(dead_code)]
     pub(crate) pending_model: Option<String>,
-    /// Pending prompts are not part of history or either session until dispatched.
+    /// Pending prompts stay out of history and Pi until rx4 records them.
     pub(crate) queued_prompts: VecDeque<String>,
+    pub(crate) queue_paused: bool,
     pub(crate) subagent_manager: Option<Arc<ParkingMutex<SubagentManager>>>,
     pub(crate) project: String,
     pub(crate) branch: String,
@@ -658,19 +659,17 @@ pub(crate) struct App {
     pub(crate) session: Option<(PiSession, PathBuf)>,
 }
 
-// The agent mutex is held throughout prompt(). Mirror rx4's record_message
-// so the next tool iteration and the live history both see the steering.
+// The agent mutex is held throughout prompt(). Only rx4 can safely decide
+// when all results for an assistant's tool calls have been recorded.
 pub(crate) struct Steering {
-    session: Arc<RwLock<rx4::Session>>,
-    messages: Arc<RwLock<Vec<Message>>>,
+    handle: rx4::agent::SteeringHandle,
     cancellation: rx4::agent::CancellationHandle,
 }
 
 impl Steering {
     pub(crate) fn new(agent: &Agent) -> Self {
         Self {
-            session: agent.session_handle(),
-            messages: agent.messages_handle(),
+            handle: agent.steering_handle(),
             cancellation: agent.cancellation_handle(),
         }
     }
@@ -678,6 +677,7 @@ impl Steering {
 
 pub(crate) enum AppEvent {
     Rx4(Rx4Event),
+    UserPrompt(String),
     BackgroundMessage(rx4::provider::Message),
     Error(String),
     PromptFailed {
@@ -788,6 +788,7 @@ impl App {
             todos: TodoState::default(),
             pending_model: None,
             queued_prompts: VecDeque::new(),
+            queue_paused: false,
             subagent_manager: None,
             project: project_name(),
             branch: "-".to_string(),
@@ -1126,6 +1127,7 @@ impl App {
             let _ = stop.send(());
         }
         if let Some(steering) = &self.steering {
+            steering.handle.take_pending();
             steering.cancellation.cancel();
         }
         if self.permission_prompt {
@@ -1474,11 +1476,16 @@ impl App {
         tpl.set("busy", self.busy);
         tpl.set("has_queue", !self.queued_prompts.is_empty());
         if let Some(next) = self.queued_prompts.front() {
+            let action = if self.queue_paused {
+                "paused · /queue resume"
+            } else {
+                "↑ undo"
+            };
             let preview: String = next.chars().take(60).collect();
             tpl.set(
                 "queue",
                 format!(
-                    "{} queued · ↑ undo · {}",
+                    "{} queued · {action} · {}",
                     self.queued_prompts.len(),
                     preview.replace('\n', "↵")
                 ),
@@ -1675,8 +1682,12 @@ impl App {
                 "Connecting providers — your prompt will run as soon as one is ready.",
             );
         }
-        self.queued_prompts.push_back(text);
-        self.dispatch_next(agent, &tx);
+        if self.busy || self.providers_connecting {
+            self.queued_prompts.push_back(text);
+        } else {
+            // Retrying a failed prompt must not submit the paused queue first.
+            self.start_prompt(text, agent, tx);
+        }
     }
 
     pub(crate) fn dispatch_next(
@@ -1684,13 +1695,21 @@ impl App {
         agent: &Arc<Mutex<Agent>>,
         tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
     ) {
-        if self.busy || self.providers_connecting {
+        if self.busy || self.providers_connecting || self.queue_paused {
             return;
         }
         let Some(text) = self.queued_prompts.pop_front() else {
             return;
         };
-        self.record_user_prompt(&text);
+        self.start_prompt(text, agent, tx.clone());
+    }
+
+    fn start_prompt(
+        &mut self,
+        text: String,
+        agent: &Arc<Mutex<Agent>>,
+        tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    ) {
         self.cancellation_requested = false;
         self.spinner_start = Instant::now();
         self.busy = true;
@@ -1698,7 +1717,7 @@ impl App {
             self.pending_mcp_prompt = Some(text);
             return;
         }
-        self.run_prompt(text, agent, tx.clone());
+        self.run_prompt(text, agent, tx);
     }
 
     pub(crate) fn run_prompt(
@@ -1756,12 +1775,11 @@ impl App {
         let Some(steering) = &self.steering else {
             return;
         };
-        let message = Message::user(&text);
-        steering.session.write().append_message(&message);
-        steering.messages.write().push(message);
-        self.record_user_prompt(&text);
+        steering.handle.push(text);
+        push_system_message(self, "Steering queued for the next model request.");
         self.clear_input();
         self.dismiss_suggestions();
+        self.history_index = None;
     }
 
     pub(crate) fn take_back_prompt(&mut self) -> bool {
@@ -1771,6 +1789,9 @@ impl App {
         let Some(text) = self.queued_prompts.pop_back() else {
             return false;
         };
+        if self.queued_prompts.is_empty() {
+            self.queue_paused = false;
+        }
         self.input = text;
         self.cursor_to_end();
         self.history_index = None;
@@ -1778,6 +1799,7 @@ impl App {
     }
 
     pub(crate) fn clear_queue(&mut self) {
+        self.queue_paused = false;
         if !self.queued_prompts.is_empty() {
             self.queued_prompts.clear();
             push_system_message(self, "Cleared queued prompts.");
@@ -1809,6 +1831,7 @@ impl App {
     pub(crate) fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Rx4(e) => self.handle_rx4_event(e),
+            AppEvent::UserPrompt(text) => self.record_user_prompt(&text),
             AppEvent::BackgroundMessage(message) => {
                 if let Some(activity) = crate::tui::background_activity(&message.content) {
                     self.messages.push(activity);
@@ -1831,7 +1854,7 @@ impl App {
                 });
             }
             AppEvent::PromptFailed { prompt } => {
-                self.clear_queue();
+                self.queue_paused = true;
                 if self.input.is_empty() {
                     self.input = prompt;
                     self.cursor_to_end();
@@ -1895,6 +1918,17 @@ impl App {
             AppEvent::Idle => {
                 self.stop_prompt = None;
                 self.busy = false;
+                // Drain here, not in the worker: Alt+Enter can arrive after
+                // prompt() returns but before the TUI receives Idle.
+                if let Some(steering) = &self.steering {
+                    let pending = steering.handle.take_pending();
+                    if !self.cancellation_requested {
+                        for text in pending.into_iter().rev() {
+                            self.queued_prompts.push_front(text);
+                        }
+                    }
+                }
+                self.queue_paused &= !self.queued_prompts.is_empty();
                 self.active_plan.clear();
                 #[cfg(feature = "pi-compat")]
                 self.flush_session();
@@ -2282,7 +2316,7 @@ impl App {
                     tool_call_id: String::new(),
                     is_streaming: false,
                 });
-                self.clear_queue();
+                self.queue_paused = true;
                 self.active_plan.clear();
             }
             Rx4Event::SelfHealing {
