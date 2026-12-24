@@ -79,17 +79,6 @@ fn exec_help() {
     eprintln!("Only the final text goes to stdout; status and errors go to stderr.");
 }
 
-/// Codex SSE/body decode and similar transport failures that are worth one retry.
-pub fn is_transient_provider_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    (lower.contains("stream") && (lower.contains("decod") || lower.contains("read failed")))
-        || lower.contains("error decoding response body")
-        || lower.contains("connection reset")
-        || lower.contains("unexpected eof")
-        || lower.contains("too many requests")
-        || lower.contains("http 429")
-}
-
 pub(crate) fn print_json_failure(message: &str, usage: Option<serde_json::Value>) {
     println!(
         "{}",
@@ -344,20 +333,12 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     }
 
     sync_prewalk_model(&mut agent);
-    let mut submit = || {
-        let work = agent.prompt(&prompt);
-        match &progress {
-            Some(status) => rt.block_on(status.during("Thinking", work)),
-            None => rt.block_on(work),
-        }
+    // rx4 retries individual requests. Replaying the prompt can repeat completed tools.
+    let work = agent.prompt(&prompt);
+    let result = match &progress {
+        Some(status) => rt.block_on(status.during("Thinking", work)),
+        None => rt.block_on(work),
     };
-    let mut result = submit();
-    if let Err(error) = &result {
-        if is_transient_provider_error(&error.to_string()) {
-            eprintln!("· retrying once after transient provider error: {error}");
-            result = submit();
-        }
-    }
     #[cfg(feature = "pi-compat")]
     if let Some(runtime) = pi_extensions {
         runtime.shutdown()?;
@@ -733,18 +714,6 @@ mod tests {
             ..ExecArgs::default()
         };
         assert!(denied.no_yolo);
-    }
-
-    #[test]
-    fn transient_provider_error_matches_codex_stream_decode() {
-        assert!(is_transient_provider_error(
-            "provider error: api error: codex stream read failed: error decoding response body"
-        ));
-        assert!(is_transient_provider_error("error decoding response body"));
-        assert!(!is_transient_provider_error(
-            "no provider credentials; run `tk login`"
-        ));
-        assert!(!is_transient_provider_error("empty prompt"));
     }
 
     #[test]
