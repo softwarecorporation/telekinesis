@@ -154,6 +154,14 @@ def sample(binary, server, case):
                 body["stream"] is True and body["model"] == MODEL,
                 "wrong stream or model",
             )
+        first_user = next(
+            (m for m in server.posts[0][1].get("messages", []) if m["role"] == "user"),
+            None,
+        )
+        check(
+            first_user is not None and first_user.get("content") == prompt,
+            f"wrong first user prompt: {first_user}",
+        )
         if case == "read":
             check(
                 server.answer not in str(server.posts[0]), "fixture leaked before read"
