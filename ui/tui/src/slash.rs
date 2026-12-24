@@ -290,6 +290,31 @@ pub(crate) fn handle_slash_command(
 
     match command {
         "/quit" | "/exit" => {}
+        "/queue" => match arg.trim() {
+            "" | "list" if !app.queued_prompts.is_empty() => {
+                let rows = app
+                    .queued_prompts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| format!("{}. {text}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let actions = "/queue undo · /queue clear · /queue resume";
+                push_system_message(app, format!("Queued follow-ups:\n{rows}\n{actions}"));
+            }
+            "" | "list" | "undo" | "clear" | "resume" if app.queued_prompts.is_empty() => {
+                push_system_message(app, "Queue is empty.");
+            }
+            "undo" => {
+                app.take_back_prompt();
+            }
+            "clear" => app.clear_queue(),
+            "resume" => {
+                app.queue_paused = false;
+                app.dispatch_next(agent, tx);
+            }
+            _ => push_system_message(app, "Usage: /queue [list|undo|clear|resume]"),
+        },
         "/clear" => {
             if let Some(a) = &app.agent {
                 if let Ok(agent) = a.try_lock() {
@@ -347,10 +372,12 @@ pub(crate) fn handle_slash_command(
                     /clear — reset conversation\n\
                     /cost — show cost\n\
                     /usage — local usage stats\n\
+                    /queue [list|undo|clear|resume] — manage follow-ups\n\
                     /commands [name] — command help\n\
                     /help — this message\n\
                     /quit (/exit) — exit\n\n\
                     Keys: ↑/↓ select suggestion, Tab insert, Enter apply · \
+                    while busy: Enter queue, Alt+Enter steer, ↑ take back last, Esc stop and clear queue · \
                     Esc/Ctrl+C interrupt · Ctrl+L clear · Shift+Enter newline \
                     · Alt+Shift+←/→ scope · Shift+Tab effort · Ctrl+B header",
                     scope_usage().replacen("Usage: ", "", 1)
@@ -560,6 +587,13 @@ pub(crate) fn handle_slash_command(
                     push_system_message(app, "Usage: /resume <n> — list sessions with /sessions");
                     return;
                 };
+                if !app.queued_prompts.is_empty() {
+                    push_system_message(
+                        app,
+                        "Cannot switch sessions with queued prompts. Use /queue resume to run them here or /queue clear to discard them, then retry /resume <n>.",
+                    );
+                    return;
+                }
                 let files = session_files();
                 let Some(path) = files.get(index.wrapping_sub(1)) else {
                     push_system_message(

@@ -66,6 +66,10 @@ div w-full h-full flex-col
       span flex-1 text-xs text-indigo-400
         "{active_model}"
 
+  if {has_queue}
+    span h-[1] text-xs text-indigo-300
+      "{queue}"
+
   div h-fit flex-col
     if {pi_dialog}
       div h-fit flex-col
