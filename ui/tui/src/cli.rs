@@ -296,7 +296,7 @@ pub fn run() -> anyhow::Result<()> {
             println!("tk {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Ok(Command::Exec(exec)) => run_exec(exec),
+        Ok(Command::Exec(exec) | Command::Headless(exec)) => run_exec(exec),
         Ok(Command::Auto(exec)) => crate::auto::run_auto(exec),
         #[cfg(feature = "acp")]
         Ok(Command::Acp(acp)) => run_acp(acp),
@@ -310,7 +310,6 @@ pub fn run() -> anyhow::Result<()> {
             continue_session,
             approval_bypass,
         }) => run_tui(continue_session, approval_bypass),
-        Ok(Command::Headless(exec)) => run_exec(exec),
         Err(message) => {
             eprintln!("error: {message}");
             print_help();

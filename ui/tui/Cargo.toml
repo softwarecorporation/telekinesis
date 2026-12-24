@@ -16,7 +16,7 @@ path = "src/main.rs"
 [features]
 default = ["pi-compat", "acp"]
 pi-compat = []
-acp = ["tokio/io-util", "tokio/io-std", "tokio/signal", "dep:rustix"]
+acp = ["tokio/io-util", "tokio/io-std", "tokio/signal", "rustix/process"]
 mcp = ["rx4/mcp"]
 search = ["dep:darash"]
 computer-use = ["rx4/computer-use"]
@@ -59,4 +59,4 @@ tempfile = "3"
 fs2 = "0.4"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"], optional = true }
+rustix = { version = "1", features = ["event"] }
