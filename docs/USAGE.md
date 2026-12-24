@@ -63,8 +63,18 @@ model (used by the AVO loop in [AVO.md](AVO.md)).
 stdin line, one response per stdout line. Methods: `initialize`,
 `session/new`, `session/list`, `session/prompt`, `session/cancel`. Same
 `--cwd` / `--provider` / `--model` / `--mcp` / `--no-yolo` flags as exec
-(except `--json` / effort / prewalk). In-flight `session/prompt` is not
-aborted by `session/cancel` until rx4 exposes turn cancellation.
+(except `--json` / effort / prewalk). `session/cancel` signals rx4 to stop
+the active prompt. A cancel notification without an `id` gets no reply.
+The interrupted prompt and later prompts on that session return error
+`-32002`. Start a new session to continue.
+
+`tk acp-client <prompt> -- <program> [args...]` streams one turn from a
+trusted agent. Ctrl+C sends `session/cancel` if a session exists, then
+allows up to one second for the agent to finish cleanup and exit. During
+that time the client discards late output, even if its stdout pipe is full.
+On Unix, forced cleanup targets the agent’s process group only. Tools that
+detach or start a separate process group may survive unless the agent stops
+them. On other platforms the client can forcibly stop only the direct child.
 
 Builtin `read` accepts `"hashline": true`; `hashline_edit` applies the
 engine script. Set `RX4_PREWALK=1` and `RX4_SMOL_MODEL` to investigate on the

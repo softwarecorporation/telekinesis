@@ -56,6 +56,14 @@ if mode in ('cancel', 'stubborn'):
 def chunk(text, sid='s', kind='agent_message_chunk'):
     update = dict(sessionUpdate=kind, content=dict(type='text', text=text))
     send(method='session/update', params=dict(sessionId=sid, update=update))
+if mode == 'backpressure':
+    chunk('x' * (4 * 1024 * 1024))
+    assert read() == dict(jsonrpc='2.0', method='session/cancel', params=dict(sessionId='s'))
+    # Flush a final update before settling the cancelled turn.
+    chunk('y' * (1024 * 1024))
+    send(id=turn['id'], result=dict(stopReason='cancelled'))
+    print('settled', file=sys.stderr, flush=True)
+    sys.exit()
 chunk('wrong session', 'other')
 chunk('private', kind='agent_thought_chunk')
 chunk('first ')
@@ -154,6 +162,36 @@ fn interrupt_notifies_agent_and_stops_tools_even_if_agent_exits_first() {
         assert!(stderr.contains("received cancel"), "{mode}: {output:?}");
         assert!(!stderr.contains("tool survived"), "{mode}: {output:?}");
     }
+}
+
+#[test]
+fn interrupt_while_stdout_is_full_allows_agent_to_settle_and_exits() {
+    use rustix::process::{kill_process, Pid, Signal};
+    use std::time::{Duration, Instant};
+
+    let mut child = client("backpressure")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdout.take().unwrap();
+    pipe.read_exact(&mut [0]).unwrap();
+    // Keep the reader open without draining the rest of the oversized chunk.
+    kill_process(Pid::from_raw(child.id() as i32).unwrap(), Signal::INT).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("Ctrl+C hung behind stdout backpressure");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("settled"), "{output:?}");
+    assert!(stderr.contains("ACP turn cancelled"), "{output:?}");
 }
 
 #[test]
