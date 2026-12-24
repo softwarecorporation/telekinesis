@@ -9,7 +9,7 @@ use rx4::ModelRegistry;
 use crate::harness::{apply_prewalk_exec_env, sync_prewalk_model};
 use crate::host::build_agent;
 use crate::host_events::{cli_line, EventExt};
-use crate::models::host_model_info;
+use crate::models::exec_model_info;
 use crate::providers::setup_providers_matching;
 use crate::tools::discover_mcp_tools;
 
@@ -72,7 +72,7 @@ fn exec_help() {
     eprintln!("  --investigate-model <name>  Plan model (RX4_INVESTIGATE_MODEL)");
     eprintln!("  --help          Show this help");
     eprintln!();
-    eprintln!("Session tail: set TK_CLOUD_URL and TK_WORKSPACE_ID to post; optionally set");
+    eprintln!("Set TK_CLOUD_URL and TK_WORKSPACE_ID to post the prompt and answer; optionally set");
     eprintln!("TK_CLOUD_API_KEY for x-api-key authentication (HTTPS, or loopback HTTP).");
     eprintln!();
     eprintln!("Only the final text goes to stdout; status and errors go to stderr.");
@@ -120,11 +120,13 @@ fn stdin_has_input() -> std::io::Result<bool> {
 
 pub fn run_exec(parsed: ExecArgs) -> anyhow::Result<()> {
     let json = parsed.json;
-    run(parsed, None).inspect_err(|error| {
-        if json {
-            print_json_failure(&error.to_string(), None);
-        }
-    })
+    crate::models::EXEC_LISTING
+        .sync_scope(Default::default(), || run(parsed, None))
+        .inspect_err(|error| {
+            if json {
+                print_json_failure(&error.to_string(), None);
+            }
+        })
 }
 
 pub(crate) fn run_short(
@@ -254,14 +256,18 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         model_mode.discover_defaults(&rt, &configured, &mut model, pinned);
     }
     let effort = resolve_exec_effort(parsed.effort.as_deref());
+    let mut info = rt.block_on(exec_model_info(&configured_id, &model));
+    info.provider = configured.client.id().to_owned();
     let (mut agent, subagent_manager) = build_agent(
         Some(configured.client),
         &model,
         &effort,
         workspace.clone(),
-        ModelRegistry::from_models([host_model_info(&configured_id, &model)]),
+        ModelRegistry::new(),
         &mcp,
     );
+    // build_agent registers host guesses, so install account metadata last.
+    agent.model_registry.register(info);
     model_mode.install(&mut agent, &subagent_manager);
     #[cfg(feature = "pi-compat")]
     let pi_extensions = plugins.install_extensions(&mut agent, &subagent_manager)?;
@@ -331,7 +337,6 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     }
 
     sync_prewalk_model(&mut agent);
-    let tail_from = session_jsonl_len(&workspace);
     let mut submit = || {
         let work = agent.prompt(&prompt);
         match &progress {
@@ -374,42 +379,47 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     } else {
         println!("{text}");
     }
-    if let Err(error) = post_session_tail(&workspace, tail_from) {
-        eprintln!("· session tail not posted: {error}");
-    }
     if short {
         drop(agent);
         drop(rt);
         crate::auto::follow_up(parsed, &text)?;
+    } else {
+        #[cfg(feature = "pi-compat")]
+        if let Err(error) = post_session_tail(&workspace, &model, &prompt, &text) {
+            eprintln!("· session tail not posted: {error}");
+        }
     }
     Ok(())
 }
 
-fn session_jsonl_len(workspace: &std::path::Path) -> u64 {
-    newest_session(workspace)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map(|meta| meta.len())
-        .unwrap_or(0)
+// Exec owns no persisted Pi file. Only its input and final answer belong to
+// this turn; the workspace's newest JSONL can belong to another process.
+#[cfg(feature = "pi-compat")]
+fn exec_session_tail(
+    workspace: &std::path::Path,
+    model: &str,
+    prompt: &str,
+    text: &str,
+) -> anyhow::Result<String> {
+    let mut session = crate::pi::PiSession::new(workspace.to_string_lossy(), model);
+    session.append_message(Role::User, prompt);
+    session.append_message(Role::Assistant, text);
+    let mut body = serde_json::to_string(&session.header)?;
+    body.push('\n');
+    for entry in session.entries {
+        body.push_str(&serde_json::to_string(&entry)?);
+        body.push('\n');
+    }
+    Ok(body)
 }
 
-fn newest_session(workspace: &std::path::Path) -> Option<std::path::PathBuf> {
-    let dir = crate::pi::pi_sessions_dir(workspace);
-    let mut sessions: Vec<_> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-        .collect();
-    sessions.sort();
-    sessions.pop()
-}
-
-/// POST bytes appended during this exec when `TK_CLOUD_URL` and
-/// `TK_WORKSPACE_ID` are set. `TK_CLOUD_API_KEY` optionally authenticates it.
-/// Missing env is a no-op. A failed post does
-/// not fail the exec. `from` is the file length before the prompt, so a
-/// reconnect does not re-append earlier rows.
-fn post_session_tail(workspace: &std::path::Path, from: u64) -> anyhow::Result<()> {
+#[cfg(feature = "pi-compat")]
+fn post_session_tail(
+    workspace: &std::path::Path,
+    model: &str,
+    prompt: &str,
+    text: &str,
+) -> anyhow::Result<()> {
     let Some(base) = std::env::var("TK_CLOUD_URL")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -422,18 +432,7 @@ fn post_session_tail(workspace: &std::path::Path, from: u64) -> anyhow::Result<(
     else {
         return Ok(());
     };
-    let Some(path) = newest_session(workspace) else {
-        return Ok(());
-    };
-    let file = std::fs::File::open(&path)?;
-    let mut reader = std::io::BufReader::new(file);
-    use std::io::{Read, Seek};
-    reader.seek(std::io::SeekFrom::Start(from))?;
-    let mut body = String::new();
-    reader.read_to_string(&mut body)?;
-    if body.trim().is_empty() {
-        return Ok(());
-    }
+    let body = exec_session_tail(workspace, model, prompt, text)?;
     let url = format!(
         "{}/v1/workspaces/{}/session-tail",
         base.trim_end_matches('/'),
@@ -591,6 +590,21 @@ mod tests {
         assert!(include("google", "Google Gemini"));
         assert!(include("openai-codex", "ChatGPT Codex"));
         assert!(!include("openai", "OpenAI"));
+    }
+
+    #[test]
+    #[cfg(feature = "pi-compat")]
+    fn session_tail_contains_only_this_exec_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let body =
+            exec_session_tail(dir.path(), "test", "question\nsecond line", "answer").unwrap();
+        let path = dir.path().join("tail.jsonl");
+        std::fs::write(&path, body).unwrap();
+        let session = crate::pi::PiSession::load_jsonl(&path).unwrap();
+        let messages = session.messages();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "question\nsecond line");
+        assert_eq!(messages[1].content, "answer");
     }
 
     #[test]
