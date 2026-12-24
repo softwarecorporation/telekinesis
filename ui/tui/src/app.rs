@@ -1811,10 +1811,10 @@ impl App {
 
     fn record_user_prompt(&mut self, text: &str) {
         self.input_history.insert(0, text.to_string());
+        self.history_index = self.history_index.map(|index| index + 1);
         if self.prefs_enabled {
             save_history(&self.input_history);
         }
-        self.history_index = None;
         self.messages.push(ChatMessage {
             role: "user".to_string(),
             content: text.to_string(),
@@ -2343,7 +2343,10 @@ impl App {
             Rx4Event::PlanDecided { decision } => {
                 let summary = match decision {
                     PlanDecision::Approve => return,
-                    PlanDecision::Reject(reason) => format!("Plan rejected: {reason}"),
+                    PlanDecision::Reject(reason) => {
+                        self.queue_paused = true;
+                        format!("Plan rejected: {reason}")
+                    }
                     PlanDecision::Revise(guidance) => {
                         format!("Plan revision requested: {guidance}")
                     }
@@ -3679,6 +3682,45 @@ mod tests {
         let path = dir.path().join("shell.crepus");
         std::fs::write(&path, "div\n  \"override\"").unwrap();
         assert!(load_template(Some(path.as_os_str())).is_ok());
+    }
+
+    #[test]
+    fn queue_rejected_plan_pauses_unconsumed_steering_before_dispatch() {
+        let engine = rx4::Agent::new();
+        let mut app = App::new();
+        app.steering = Some(super::Steering::new(&engine));
+        app.busy = true;
+        app.input = "use staging".into();
+        app.steer_prompt();
+        app.handle_event(AppEvent::Rx4(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Reject("rejected by user".into()),
+        }));
+        app.handle_event(AppEvent::Idle);
+
+        let agent = Arc::new(Mutex::new(engine));
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        app.mcp_connecting = true;
+        app.dispatch_next(&agent, &tx);
+        assert!(app.queue_paused && !app.busy);
+        assert_eq!(app.queued_prompts, ["use staging"]);
+        handle_slash_command(&mut app, "/queue resume", &agent, &tx);
+        assert_eq!(app.pending_mcp_prompt.as_deref(), Some("use staging"));
+    }
+
+    #[test]
+    fn queue_user_events_keep_browsed_history_and_unsent_draft() {
+        let mut app = App::new();
+        app.input_history = vec!["recent".into(), "older".into()];
+        app.history_draft = "unsent".into();
+        app.history_index = Some(1);
+        app.input = app.history_get();
+        for text in ["queued prompt", "consumed steering"] {
+            app.handle_event(AppEvent::UserPrompt(text.into()));
+            assert_eq!(app.history_get(), "older");
+            assert_eq!(app.input, "older");
+            assert_eq!(app.history_draft, "unsent");
+        }
+        assert_eq!(app.history_index, Some(3));
     }
 
     #[test]
