@@ -1,5 +1,6 @@
 use std::io::{stdin, IsTerminal, Read};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use rx4::agent::Event as Rx4Event;
@@ -251,8 +252,14 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         }
     }
 
+    let tool_calls = (json && std::env::var("TK_EXEC_METRICS").as_deref() == Ok("1"))
+        .then(|| Arc::new(AtomicUsize::new(0)));
+    let starts = tool_calls.clone();
     let status = progress.clone();
     agent.subscribe(move |event: &Rx4Event| {
+        if let (Some(count), Rx4Event::ToolExecutionStart(_)) = (&starts, event) {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
         if let Some(status) = &status {
             match event {
                 Rx4Event::ToolExecutionStart(call) if call.name == "ask_user" => status.set(""),
@@ -311,8 +318,15 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     if let Some(runtime) = pi_extensions {
         runtime.shutdown()?;
     }
+    let usage = || {
+        let mut snapshot = model_mode.usage.snapshot();
+        if let Some(count) = &tool_calls {
+            snapshot["tool_calls"] = count.load(Ordering::Relaxed).into();
+        }
+        snapshot
+    };
     if let Err(error) = result {
-        exec_failure(json, &error.to_string(), Some(model_mode.usage.snapshot()));
+        exec_failure(json, &error.to_string(), Some(usage()));
     }
 
     let text = agent
@@ -330,7 +344,7 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         println!(
             "{}",
             serde_json::json!({ "ok": true, "text": text, "error": serde_json::Value::Null,
-                "usage": model_mode.usage.snapshot() })
+                "usage": usage() })
         );
     } else {
         println!("{text}");
