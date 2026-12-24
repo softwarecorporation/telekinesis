@@ -6,6 +6,14 @@ pub use telekinesis_router::{
     ProviderApi, ProviderSpec, API_KEY_PROVIDERS,
 };
 
+pub(crate) fn default_model(provider: &ProviderSpec) -> &str {
+    if provider.id == "openai" {
+        crate::model_mode::DEFAULT_MAIN_MODEL
+    } else {
+        provider.default_model
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

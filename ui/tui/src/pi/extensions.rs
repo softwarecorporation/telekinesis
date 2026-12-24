@@ -28,10 +28,17 @@ type Reply = mpsc::SyncSender<Result<Value, String>>;
 type SessionMessages = parking_lot::RwLock<Vec<rx4::provider::Message>>;
 type AttachedSessions = Arc<Mutex<Vec<Weak<SessionMessages>>>>;
 
+pub struct UiRequest {
+    pub value: Value,
+    pub respond: mpsc::SyncSender<Value>,
+    pub deadline: std::time::Instant,
+}
+
 struct Bridge {
     requests: mpsc::SyncSender<(Vec<u8>, Reply)>,
     child: Arc<Mutex<Child>>,
     timeout: Duration,
+    ui: Arc<Mutex<Option<mpsc::Sender<UiRequest>>>>,
     // Keep the embedded host on disk until Bun has finished loading it.
     _host: tempfile::NamedTempFile,
     _config: tempfile::NamedTempFile,
@@ -62,30 +69,59 @@ impl Bridge {
         let mut input = child.stdin.take().context("Bun stdin missing")?;
         let output = child.stdout.take().context("Bun stdout missing")?;
         let child = Arc::new(Mutex::new(child));
+        let ui: Arc<Mutex<Option<mpsc::Sender<UiRequest>>>> = Arc::new(Mutex::new(None));
+        let worker_ui = ui.clone();
+        let timeout = config.request_timeout;
         let (requests, queue) = mpsc::sync_channel::<(Vec<u8>, Reply)>(1);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             while let Ok((frame, reply)) = queue.recv() {
+                let deadline = std::time::Instant::now() + timeout;
                 let response = (|| -> Result<Value> {
                     input.write_all(&frame)?;
                     input.flush()?;
-                    let mut line = Vec::new();
-                    reader
-                        .by_ref()
-                        .take((MAX_FRAME + 2) as u64)
-                        .read_until(b'\n', &mut line)?;
-                    if line.len() > MAX_FRAME + 1 || line.last() != Some(&b'\n') {
-                        bail!("Pi IPC response missing, truncated, or exceeds 1 MiB");
+                    loop {
+                        let mut line = Vec::new();
+                        reader
+                            .by_ref()
+                            .take((MAX_FRAME + 2) as u64)
+                            .read_until(b'\n', &mut line)?;
+                        if line.len() > MAX_FRAME + 1 || line.last() != Some(&b'\n') {
+                            bail!("Pi IPC response missing, truncated, or exceeds 1 MiB");
+                        }
+                        let envelope: Value = serde_json::from_slice(&line)
+                            .context("invalid Pi IPC JSON (plugin must not write raw stdout)")?;
+                        if envelope["ui"].is_object() {
+                            let (respond, response) = mpsc::sync_channel(1);
+                            let sender = worker_ui.lock().clone().context("Pi UI unavailable")?;
+                            sender
+                                .send(UiRequest {
+                                    value: envelope["ui"].clone(),
+                                    respond,
+                                    deadline,
+                                })
+                                .map_err(|_| anyhow::anyhow!("Pi UI disconnected"))?;
+                            if envelope["ui"]["kind"] == "notify" {
+                                continue;
+                            }
+                            let value =
+                                response.recv_timeout(timeout).context("Pi UI timed out")?;
+                            serde_json::to_writer(
+                                &mut input,
+                                &json!({"op":"ui_result", "value":value}),
+                            )?;
+                            input.write_all(b"\n")?;
+                            input.flush()?;
+                            continue;
+                        }
+                        if envelope["ok"] != true {
+                            bail!(
+                                "Pi extension failed: {}",
+                                envelope["error"].as_str().unwrap_or("invalid response")
+                            );
+                        }
+                        return Ok(envelope["value"].clone());
                     }
-                    let envelope: Value = serde_json::from_slice(&line)
-                        .context("invalid Pi IPC JSON (plugin must not write raw stdout)")?;
-                    if envelope["ok"] != true {
-                        bail!(
-                            "Pi extension failed: {}",
-                            envelope["error"].as_str().unwrap_or("invalid response")
-                        );
-                    }
-                    Ok(envelope["value"].clone())
                 })();
                 let failed = response.is_err();
                 let _ = reply.send(response.map_err(|error| error.to_string()));
@@ -99,12 +135,16 @@ impl Bridge {
             requests,
             child,
             timeout: config.request_timeout,
+            ui,
             _host: host,
             _config: bun_config,
         })
     }
 
-    fn request(&self, value: Value) -> Result<Value> {
+    fn request(&self, mut value: Value) -> Result<Value> {
+        if value["context"].is_object() {
+            value["context"]["hasUI"] = json!(self.ui.lock().is_some());
+        }
         let mut frame = serde_json::to_vec(&value)?;
         if frame.len() > MAX_FRAME {
             bail!("Pi IPC request exceeds 1 MiB");
@@ -150,6 +190,47 @@ pub struct ExtensionRuntime {
 }
 
 impl ExtensionRuntime {
+    pub fn enable_ui(&self) -> mpsc::Receiver<UiRequest> {
+        let (tx, rx) = mpsc::channel();
+        *self.bridge.ui.lock() = Some(tx);
+        rx
+    }
+
+    pub fn cancel_command(&self) {
+        // The trusted external runtime has no cooperative cancellation contract.
+        // Kill/reap it; hooks remain fail-closed until the next launch.
+        self.bridge.stop();
+    }
+
+    pub fn start_command(
+        &self,
+        agent: &Agent,
+        name: &str,
+        args: &str,
+    ) -> Result<mpsc::Receiver<Result<CommandEffects, String>>> {
+        let identity = Arc::downgrade(&agent.messages_handle());
+        if !self.commands.iter().any(|command| command.name == name)
+            || !self
+                .attached
+                .lock()
+                .iter()
+                .any(|known| Weak::ptr_eq(known, &identity))
+        {
+            bail!("Pi command requires a registered command and attached permission hooks");
+        }
+        let request = json!({"op":"command", "name":name, "args":args,
+            "context":session_context(&agent.session_handle(), &agent.workspace_root)});
+        let bridge = self.bridge.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let result = bridge
+                .request(request)
+                .and_then(|value| Ok(serde_json::from_value(value)?));
+            let _ = tx.send(result.map_err(|error| error.to_string()));
+        });
+        Ok(rx)
+    }
+
     pub fn tool_names(&self) -> &[String] {
         &self.names
     }
@@ -413,6 +494,22 @@ mod tests {
     use rx4::agent::ToolCall;
     use rx4::provider::{Message, Provider, ProviderError, Role, StreamEvent, StreamResult};
 
+    fn finish_command(
+        app: &mut crate::app::App,
+        agent: &Arc<tokio::sync::Mutex<Agent>>,
+        tx: &tokio::sync::mpsc::UnboundedSender<crate::app::AppEvent>,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while app.pi_command.is_some() {
+            crate::slash::poll_extension_command(app, agent, tx);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "command did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     struct Recording {
         calls: Mutex<Option<Vec<ToolCall>>>,
         seen: Arc<Mutex<Vec<Message>>>,
@@ -496,6 +593,116 @@ mod tests {
         }));
         agent.set_approver(Arc::new(rx4::permissions::AlwaysAllow));
         (agent, seen)
+    }
+
+    #[test]
+    #[ignore = "requires explicit TK_PI_TEST_BUN; no TypeBox or install needed"]
+    fn bun_bounded_dialogs_and_nonblocking_command_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dialogs.ts");
+        std::fs::write(
+            &path,
+            r#"export default pi => {
+          pi.registerCommand('dialogs', {handler: async (_, ctx) => {
+            const input = await ctx.ui.input('Input', 'placeholder');
+            const select = await ctx.ui.select('Select', ['first', 'second']);
+            const confirm = await ctx.ui.confirm('Confirm', 'Proceed?');
+            ctx.ui.notify(JSON.stringify({input, select, confirm}));
+          }});
+          pi.registerCommand('pending', {handler: async () => {
+            pi.setSessionName('must-not-commit'); await new Promise(() => {});
+          }});
+        }"#,
+        )
+        .unwrap();
+        let mut agent = Agent::new();
+        let config = RuntimeConfig {
+            bun: std::env::var_os("TK_PI_TEST_BUN")
+                .expect("TK_PI_TEST_BUN")
+                .into(),
+            typebox_module: None,
+            request_timeout: Duration::from_secs(5),
+        };
+        let runtime = install(&mut agent, &[path], config).unwrap();
+        let ui = runtime.enable_ui();
+        let result = runtime.start_command(&agent, "dialogs", "").unwrap();
+        for (kind, answer) in [
+            ("input", json!("Ada")),
+            ("select", json!("second")),
+            ("confirm", json!(true)),
+        ] {
+            let request = ui.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(request.value["kind"], kind);
+            assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            request.respond.send(answer).unwrap();
+        }
+        let effects = result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        let notification: Value = serde_json::from_str(&effects.notifications[0].message).unwrap();
+        assert_eq!(
+            notification,
+            json!({"input":"Ada", "select":"second", "confirm":true})
+        );
+        let original = agent.session_handle().read().name.clone();
+        let result = runtime.start_command(&agent, "pending", "").unwrap();
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        runtime.cancel_command();
+        assert!(result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .is_err());
+        assert_eq!(agent.session_handle().read().name, original);
+        assert!(runtime.invoke_command(&agent, "dialogs", "").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires explicit Bun and pinned upstream paths; no TypeBox needed"]
+    async fn bun_upstream_permission_gate_uses_native_ui_and_vetoes_execution() {
+        let (mut agent, seen) = agent(vec![call("bash", r#"{"command":"printf sudo"}"#)]);
+        let executions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = executions.clone();
+        agent.tools.register(
+            ToolDefinition::new_boxed(
+                "bash",
+                "harmless execution counter",
+                r#"{"type":"object"}"#,
+                Box::new(move |_, _| {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Box::pin(async { ToolResult::ok("", "executed") })
+                }),
+            )
+            .with_effect(ToolEffect::Process),
+        );
+        let runtime = install(
+            &mut agent,
+            &[upstream("permission-gate.ts")],
+            RuntimeConfig {
+                bun: std::env::var_os("TK_PI_TEST_BUN")
+                    .expect("TK_PI_TEST_BUN")
+                    .into(),
+                typebox_module: None,
+                request_timeout: Duration::from_secs(5),
+            },
+        )
+        .unwrap();
+        let ui = runtime.enable_ui();
+        let task =
+            tokio::spawn(async move { agent.prompt("exercise unmodified permission gate").await });
+        let request = ui.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(request.value["kind"], "select");
+        assert_eq!(request.value["options"], json!(["Yes", "No"]));
+        request.respond.send(json!("No")).unwrap();
+        task.await.unwrap().unwrap();
+        assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(seen.lock().iter().any(
+            |message| message.role == Role::Tool && message.content.contains("Blocked by user")
+        ));
+        runtime.shutdown().unwrap();
     }
 
     #[test]
@@ -694,6 +901,7 @@ mod tests {
                 &tx,
                 Some(&runtime)
             ));
+            finish_command(&mut app, &agent, &tx);
         }
         assert!(app
             .messages
@@ -807,6 +1015,7 @@ mod tests {
                 &tx,
                 Some(&runtime)
             ));
+            finish_command(&mut app, &agent, &tx);
             let expected = agent
                 .try_lock()
                 .unwrap()
@@ -836,6 +1045,7 @@ mod tests {
             &tx,
             Some(&runtime)
         ));
+        finish_command(&mut app, &agent, &tx);
         assert!(app.messages.iter().any(|message| message
             .content
             .contains("changed in memory but was not saved")));
@@ -905,7 +1115,7 @@ mod tests {
             "ctx.ui.select('Pick', ['a'])",
             "pi.sendUserMessage([{type:'image',data:'no'}])",
         ] {
-            std::fs::write(&path, format!("export default pi => pi.registerCommand('unsupported', {{handler: async (_, ctx) => {{ pi.setSessionName('not committed'); {expression}; }} }});")).unwrap();
+            std::fs::write(&path, format!("export default pi => pi.registerCommand('unsupported', {{handler: async (_, ctx) => {{ pi.setSessionName('not committed'); await {expression}; }} }});")).unwrap();
             let mut agent = Agent::new();
             let mut config = config();
             config.typebox_module = None;

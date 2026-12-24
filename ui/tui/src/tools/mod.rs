@@ -24,7 +24,7 @@ pub(crate) async fn discover_mcp_tools() -> (Vec<McpToolSpec>, Vec<String>) {
 }
 
 #[cfg(not(feature = "mcp"))]
-pub(crate) fn register_mcp_tools(_tools: &mut ToolRegistry, _specs: &[McpToolSpec]) {}
+pub(crate) fn register_mcp_tools(_tools: &ToolRegistry, _specs: &[McpToolSpec]) {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolProfile {
@@ -71,7 +71,7 @@ pub(crate) fn build_tool_registry_with_profile(
     mcp: &[McpToolSpec],
     profile: ToolProfile,
 ) -> ToolRegistry {
-    let mut tools = ToolRegistry::new();
+    let tools = ToolRegistry::new();
     register_builtin_tools(&tools);
     if profile.computer_use() {
         #[cfg(feature = "computer-use")]
@@ -79,9 +79,9 @@ pub(crate) fn build_tool_registry_with_profile(
     }
     if profile.darash() {
         #[cfg(feature = "search")]
-        register_darash_tool(&mut tools);
+        register_darash_tool(&tools);
     }
-    register_mcp_tools(&mut tools, mcp);
+    register_mcp_tools(&tools, mcp);
     if profile.spawn() {
         register_spawn_agent_tool(&tools, Arc::clone(subagent_manager));
     }
