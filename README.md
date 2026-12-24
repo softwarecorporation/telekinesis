@@ -70,8 +70,23 @@ Also: `openai`, `claude`, `gemini`, `copilot`, `kimi`. (`antigravity` logins are
 
 ```bash
 tk                                # interactive TUI
+tk find the largest file          # automatic presentation; quotes optional
+tk help me debug this project     # automatic presentation for a longer session
 tk exec "summarize this repo"     # one headless turn; final text on stdout
 ```
+
+On a terminal, `tk <prompt...>` uses the selected main model to choose a short
+run or an interactive session. Short runs use the existing Rotary loop with
+quiet output and optional native Yes/No questions. Interactive sessions submit
+your prompt once and stay open. The choice uses one provider classification
+call with a 15-second timeout, not keyword heuristics. Invalid responses,
+provider errors, and timeouts open the TUI instead.
+
+Classification adds latency and provider token cost before the task runs.
+Routing tokens are not included in role usage totals; semantic routing accuracy
+has not been measured. `tk exec`, `--json`, and piped or redirected input or
+output bypass classification. See [automatic presentation](docs/USAGE.md#automatic-presentation)
+for controls and limits.
 
 ## Usage
 
@@ -144,6 +159,15 @@ Build from source:
 ```bash
 cd ui/tui && cargo build --release
 # binary: ui/tui/target/release/tk
+```
+
+For a local build that runs only on macOS 27 or later, use Xcode 27 or
+newer and run this from `ui/tui`. The same `tk` includes all features and
+loads the native search and computer-use frameworks on first use. Omit the
+deployment target when building for older Macs.
+
+```bash
+MACOSX_DEPLOYMENT_TARGET=27.0 cargo build --locked --release --features full --bin tk
 ```
 
 ## UI surfaces

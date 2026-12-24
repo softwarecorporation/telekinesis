@@ -42,6 +42,8 @@ Default `tk` is the lightest useful coding CLI (`pi-compat` + rx4
 tk login grok
 tk login openai
 tk
+tk find the largest file
+tk help me debug this project
 
 tk exec "summarize this repo"
 tk exec --json --cwd /workspace "list the rust crates"
@@ -68,6 +70,72 @@ Builtin `read` accepts `"hashline": true`; `hashline_edit` applies the
 engine script. Set `RX4_PREWALK=1` and `RX4_SMOL_MODEL` to investigate on the
 current (or `RX4_INVESTIGATE_MODEL`) model and switch one-way after the first
 write. AVO helpers are `rx4::avo` — see [AVO.md](AVO.md).
+
+### Automatic presentation
+
+Bare `tk <prompt...>` selects a short run or an interactive session only when
+both stdin and stdout are TTYs. Multiword prompts do not require quotes.
+Shell quoting still applies to metacharacters. Exec flags such as `--provider`,
+`--model`, and `--cwd` are accepted; `--` ends option parsing for flag-like text.
+Explicit `tk exec` still requires a quoted multiword prompt.
+
+```bash
+tk --model grok-4.5 find the largest file
+tk -- explain --help in this project
+tk --json summarize this repo          # headless; no classification
+tk summarize this repo > summary.txt   # headless; no classification
+```
+
+The selected main model can answer a self-contained factual question in the
+routing call itself. On Unix, it can also select a local demonstration of `ls`
+or `pwd`. For example, `tk how do I list files` asks the model to explain `ls`
+in one sentence, then prints the current directory listing locally. TK sends
+no output back to the model. These demonstrations accept no model-supplied
+arguments or shell text. Tasks needing other tools or context continue through
+Rotary. Explicit provider and model
+options override the saved main selection.
+The classifier selects presentation from the intended workflow, not keyword
+heuristics or prompt length. The host bounds the call with a 15-second timeout.
+An invalid response, provider error, or timeout prints a notice and opens the
+interactive TUI with the original prompt.
+
+While TK works, one terminal line shows the current activity, elapsed time and
+model. The timer pauses while you choose Yes or No. Your answer replaces the
+buttons beneath each question, so you can review earlier choices in scrollback.
+Redirected output and JSON runs do not include this live status.
+
+After a direct or short answer, start typing at `>` within one second to keep
+talking. TK opens the editor with your first character and remembers the request
+and answer without repeating the action or uploading the local demonstration.
+Press Enter on an empty prompt or wait to return to the shell. `tk exec` and
+pipes skip this pause.
+
+In the TUI, press Enter during a turn to queue your follow-up. Edit it before
+the turn ends to keep it as a draft instead. Cancelling the turn also leaves
+the draft unsent.
+
+| presentation | behavior |
+|---|---|
+| Direct | Prints a short answer and any local demonstration, then exits without a second inference. |
+| Short | Uses the existing Rotary loop, shows activity in place, prints the final result, and exits. Errors remain visible. |
+| Interactive | Opens the existing TUI, submits the initial prompt exactly once, and stays open for follow-up work. |
+
+Short runs can use `ask_user` for an optional follow-up action. Its native
+Yes/No control defaults to **No**. `y` or `n` answers directly; left/right
+arrows or Tab change the selection, and Enter accepts it. Mouse clicks select
+an answer. Esc or Ctrl+C answers No. This question is separate from tool
+approval: short runs use exec's automatic approval by default, while
+`--no-yolo` denies Ask-class tool calls rather than opening TUI approval dialogs.
+Interactive sessions use the [TUI approval settings](#tui).
+
+Classification adds a provider request, token cost, and latency before execution.
+The 15-second limit applies to classification, not the task. Routing tokens are
+currently excluded from role usage totals, so those totals do not include all
+provider usage. Semantic routing accuracy has not been measured.
+
+Plain `tk` opens the TUI without classification. Explicit `tk exec`, `--json`,
+and any non-TTY stdin or stdout bypass classification and use headless execution.
+Piped input therefore does not trigger native questions or open a TUI.
 
 ## OAuth providers
 
@@ -101,7 +169,7 @@ tk exec --provider opencode-go --model muse-spark-1.3-contributor "reply with th
 | sidebar (ctrl+b) | session list, tool list, plugin list |
 | slash autocomplete | filtered command list as you type `/` |
 | input history | up/down arrows, persisted to `~/.telekinesis/input_history.json` |
-| permission prompts | every tool call that can change something waits for y (allow) / n (deny); shows tool name **and arguments** |
+| permission prompts | automatic approval by default; in Ask mode, changing tool calls wait for y (allow) / n (deny) and show tool name **and arguments** |
 | plan approval | opt-in (`TK_PLAN_APPROVAL=ask`) whole-turn rx4 preview before tool execution; y/n in the TUI |
 | context usage bar | green/amber/red percentage of context window |
 | cost tracking | running cost in status bar, `/cost` for breakdown |
@@ -112,14 +180,27 @@ tk exec --provider opencode-go --model muse-spark-1.3-contributor "reply with th
 | tool call blocks | bordered blocks with tool name and args |
 | diff blocks | green/red line coloring for file edits |
 
-Tool approval defaults to **ask**: the TUI stops before each tool call that
-can change something (writes, edits, shell commands, MCP and other tools) until
-you press `y` or `n`. Read-only tools (`read`, `ls`, `find`, `grep`, web
-search) and the agent's in-memory todo list run without a prompt, and policy
-denials (for example writes outside the workspace) still apply. Bypass (auto-approve every tool call) is only entered
-explicitly, with `TK_TOOL_APPROVAL=bypass` at startup or `/approvals bypass`
-in the session; the transcript announces the switch and the status line shows
-`BYPASS: tools auto-approved` in red until `/approvals ask`.
+Tool approval defaults to **automatic**: plain `tk` approves ordinarily approvable
+tool calls without y/n prompts. Policy denials, scope checks and extension vetoes
+still apply. `tk --yolo` is an explicit alias for this default.
+Choose Ask with `tk --no-yolo`, `TK_TOOL_APPROVAL=ask`, or `/approvals ask`.
+In Ask mode, calls that can change something (writes, edits, shell commands, MCP
+and other tools) wait for `y` or `n`. Read-only tools and in-memory todos remain
+unattended. `/approvals bypass` or `TK_TOOL_APPROVAL=bypass` selects automatic mode.
+The footer is silent in automatic mode. Ask mode shows only `ask`, after the
+context-window indicator. Switching back removes the label without an announcement.
+At an empty idle prompt, Shift+backtick (`~`) toggles Ask; completion and menus retain
+priority. In a nonempty draft, `~` is typed normally.
+`tk --no-yolo` forces ask even when the environment requests bypass. Supplying both
+flags is an error. Approval mode is process-local: neither the shortcut nor the slash command
+saves it, and resume restores conversation history, not the previous approval mode.
+Bypass never weakens policy Deny or scope checks. Only an explicit flag overrides
+`TK_TOOL_APPROVAL`; otherwise that variable is honored, with automatic approval
+when unset. Invalid environment values fail safely to Ask.
+
+The empty inline prompt occupies two rows immediately after launch. The viewport
+grows for live responses, menus and approval dialogs (up to 12 rows or the terminal
+height), then shrinks again as completed content enters native terminal history.
 
 Subagents use the same gate: each subagent tool call that can change
 something shows as `subagent <tool>` and waits for `y`/`n`. Shell and other
@@ -151,7 +232,7 @@ Model, scope, and effort are persisted to `~/.telekinesis/prefs.json`.
 | `/plan <task>` | read-only implementation plan with files, risks, and checks |
 | `/review [target]` | read-only findings-only review of a target or workspace |
 | `/budget [<cost>\|cost <usd>\|time <seconds>\|turns <count>\|clear]` | bound cost, duration, or tool iterations |
-| `/approvals ask\|bypass` | prompt before each tool call (default), or auto-approve all tool calls |
+| `/approvals ask\|bypass` | prompt before changing tool calls, or automatic approval (default); policy and scope still apply |
 | `/plan-approval ask\|bypass\|off` | review, automatically allow, or disable whole-turn plan gates |
 | `/mcp` | list connected MCP tools + `~/.telekinesis/mcp.json` help (`--features mcp` or `full`; otherwise tells you to rebuild) |
 | `/search` | darash `web_search` status (`--features search` or `full`; otherwise tells you to rebuild) |
@@ -190,6 +271,7 @@ fuzzy-completes model names across configured providers.
 | `Delete` | delete character after cursor |
 | `Up` / `Down` | input history |
 | `Shift+Tab` | cycle reasoning effort |
+| Shift+backtick (`~`) at an empty idle prompt | toggle Ask (session-local) |
 | `Alt+Shift+←/→` | cycle agent scope (coding → research → plan → ask → computer_use) |
 | `PgUp` / `PgDn` | page live response or plan approval preview |
 
