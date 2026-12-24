@@ -149,9 +149,11 @@ python3 bench/comparison/summary.py "$s"
 
 To add a candidate, run `run tk --tk /path/to/candidate/tk` first. Review
 `$s/tk.json` again. Then repeat the command with `--live "$s/tk-after.jsonl"`
-and rerun the summary against `"$s"`. For another build, repeat the offline
-and live steps with `tk-recheck.jsonl` or `tk-published.jsonl` as the output. Keep each revision with
-its results. Never commit the private request templates.
+and rerun the summary against `"$s"`. Use `tk-recheck.jsonl` for a second
+candidate. Reserve `tk-published.jsonl` for the binary extracted from a
+published release after verifying the archive against `checksums.txt`.
+The summary takes its labels from filenames and cannot verify binary identity.
+Keep each revision with its results. Never commit the private request templates.
 
 ## Measurement and grading
 
