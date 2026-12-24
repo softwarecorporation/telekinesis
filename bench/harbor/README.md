@@ -5,6 +5,112 @@ Local CLI harness bench for `tk` / `rx4` via [Harbor](https://www.harborframewor
 
 See [PLAN.md](./PLAN.md) for phases, adapter design, and model lock.
 
+## Compare `tk exec` with feedback off and on
+
+`feedback.py` runs two local fixtures independently of the Harbor adapter stub.
+These are not Terminal-Bench scores. Run from the repository root with Python 3.10+.
+
+```sh
+python3 -B -m unittest discover -s bench/harbor -p 'test_feedback*.py'
+# Offline Docker smoke: use a trusted, already cached image with python3.
+python3 -B bench/harbor/feedback.py --image node:22
+```
+
+Smoke runs a fixed Python stand-in for `tk` with networking disabled. Expect
+`smoke: true` and eight successful trials. The metrics are synthetic.
+
+### Run a native Apple Silicon pilot
+
+Use a trusted arm64 `tk` binary. Without `--live`, a loopback server scripts
+the real read, edit, and write tools, and the parent grades files after exit.
+Without `--paired`, the runner performs one transport and grading check per
+model and task. It sets neither switch and reports **no treatment effect**.
+This works with a release binary that lacks metrics.
+
+```sh
+python3 -B bench/harbor/feedback_mac.py /path/to/tk-before
+python3 -B bench/harbor/feedback_mac.py /path/to/tk-candidate --paired --repeats 1
+```
+
+For live calls, provide only `ZAI_CODING_PLAN_KEY` through your secret manager.
+The mediator consumes Coding Plan quota for `glm-5.3` and `glm-5.3-flash`.
+It uses the fixed Z.AI coding endpoint without redirects, proxies, or a
+pay-as-you-go fallback. Two repeats run 16 trials, each capped at eight
+requests and 120 seconds for `tk`. Save stdout to a new file:
+
+```sh
+set -C
+python3 -B bench/harbor/feedback_mac.py /path/to/tk-candidate --paired --live --repeats 2 > candidate.json
+```
+
+`sandbox-exec` denies access by default. It permits the trusted binary, system
+loader, temporary files, and one loopback port. The child gets a random local
+token instead of the provider credential. The mediator forwards the conversation
+with normalized workspace paths, offers only `read`, `edit`, and `write`, and
+rebuilds calls using exact fixture filenames and bounded string arguments.
+It returns synthetic completion text, never the upstream response verbatim.
+Native token totals use the mediator's provider reports, including for old
+binaries. Missing usage and USD remain null. Docker and native timings are
+not interchangeable.
+
+### Verify the candidate before comparing arms
+
+Both runners check each model offline before starting live pairs. The probe
+requests the same file twice and inspects the tool results sent back to the
+model. It requires two tool starts, both copies with `TK_FEEDBACK=0`, and an
+elision notice instead of the second copy with `TK_FEEDBACK=1`. A mismatch
+stops the run before any upstream request. This verifies deduplication, not
+each individual feedback rule. The candidate must switch both together.
+
+### Run Docker trials
+
+Live calls can cost money. Use a disposable Docker host with no exposed host
+services. **Do not supply keys to the runner or put them in the image.**
+
+1. Build a clean Linux image with Python 3, a shell, and the release `tk` binary
+   in `/usr/local/bin`. Include its runtime libraries, but no source tree, user
+   config, volumes, or credentials. Confirm that the build implements both
+   `TK_FEEDBACK=0/1` and `TK_EXEC_METRICS=1`. The runner strips `openai/`
+   from model IDs and rejects duplicates before launching containers.
+2. Create a dedicated network with `docker network create --internal tk-eval`.
+   Attach only a trusted OpenAI-compatible inference gateway as `gateway`
+   (`docker network connect --alias gateway tk-eval GATEWAY_CONTAINER`).
+   It must serve streaming chat completions at `http://gateway:8000/v1`, ignore
+   the dummy bearer token, and keep any upstream credentials outside the trial.
+   Restrict requests to the benchmark models and enforce spend limits there.
+   Model tools can reach the gateway. Do not expose admin or forwarding APIs.
+3. Pin the model revisions and sampling settings at the gateway. Disable response
+   caching. Record those settings and the Git revision alongside the report.
+   Replace the example image and identifiers below with your own.
+
+```sh
+python3 -B bench/harbor/feedback.py --image tk-eval:local --live-network tk-eval \
+  --model model-a --model model-b --repeats 4 > feedback.json
+```
+
+Each model gets `repeats` pairs per task, alternating off-first and on-first.
+Use an even count to balance order within each task. Both arms use the same
+image ID, prompt, initial files, low effort, and 12-turn limit. The worker
+disables automatic role selection to keep the model fixed. Each trial starts
+in a fresh non-root container with a read-only root, temporary home and workspace,
+and no host mounts. The worker stops `tk` after 120 seconds.
+
+`runs` records execution order. Success requires a successful JSON result and
+exact file hashes for the public port edit or CSV aggregation, including files
+that must stay unchanged. Extra files don't count. No model text or raw logs
+enter the report. A wrong answer counts as a failure. Execution errors and
+timeouts also set a nonzero process exit status.
+
+`models` reports success rates and means by arm. `on_minus_off` averages within-pair
+differences, using only pairs with both values. `n` counts observations, and
+`null` means unavailable. Latency covers the `tk` process, excluding Docker setup
+and grading. `TK_EXEC_METRICS=1` adds `usage.tool_calls` (main-agent tool
+execution starts) to `tk exec --json`. The runner sums the released `usage.roles`
+across providers and roles, including failed requests. Token totals are unknown
+unless `reported_usage` covers all `requests`. Some gateways send usage after
+the stream's finish event, which rx4 can miss. `usage.cost_usd` is currently
+null. Check actual charges at the gateway.
+
 ## Layout
 
 ```text
