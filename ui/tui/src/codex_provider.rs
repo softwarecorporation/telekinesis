@@ -90,10 +90,11 @@ impl Provider for CodexProvider {
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            return Err(ProviderError::Api(format!(
-                "ChatGPT Codex request failed (HTTP {status}): {}",
-                text.chars().take(300).collect::<String>()
-            )));
+            return Err(crate::providers::http_status_error(
+                "ChatGPT Codex",
+                status,
+                &text,
+            ));
         }
 
         // Stream the SSE body and fan deltas out as they arrive, so the UI

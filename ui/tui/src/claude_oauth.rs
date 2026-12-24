@@ -114,10 +114,7 @@ impl Provider for ClaudeOAuthProvider {
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            return Err(ProviderError::Api(format!(
-                "Claude request failed (HTTP {status}): {}",
-                text.chars().take(300).collect::<String>()
-            )));
+            return Err(crate::providers::http_status_error("Claude", status, &text));
         }
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();

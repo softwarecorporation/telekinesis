@@ -25,6 +25,18 @@ pub(crate) const GOOGLE_KEY_ENV: [&str; 3] = [
     "GOOGLE_GENERATIVE_AI_API_KEY",
 ];
 
+pub(crate) fn http_status_error(
+    provider: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+) -> ProviderError {
+    // rx4 classifies HTTP status codes from the first whitespace token.
+    ProviderError::Api(format!(
+        "{status} {provider} request failed: {}",
+        body.chars().take(300).collect::<String>()
+    ))
+}
+
 pub(crate) fn oauth_provider(name: &str) -> Option<rs_ai_oauth::OAuthProvider> {
     rs_ai_oauth::OAuthProvider::parse(name)
 }
@@ -555,6 +567,18 @@ pub(crate) fn setup_providers_matching(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_http_errors_preserve_request_retry_classification() {
+        use reqwest::StatusCode;
+        let limited = http_status_error("Claude", StatusCode::TOO_MANY_REQUESTS, "quota exceeded");
+        assert!(limited.is_transient());
+        assert!(limited
+            .to_string()
+            .contains("Claude request failed: quota exceeded"));
+        let denied = http_status_error("ChatGPT Codex", StatusCode::UNAUTHORIZED, "invalid token");
+        assert!(!denied.is_transient());
+    }
 
     fn test_runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
