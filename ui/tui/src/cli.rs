@@ -340,7 +340,7 @@ pub fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Ok(Command::Exec(exec) | Command::Headless(exec)) => run_exec(exec),
-        Ok(Command::Auto(exec))
+        Ok(Command::Auto(mut exec))
             if needs_interactive_host(
                 &exec,
                 crate::exec::cloud_target().is_some(),
@@ -348,6 +348,7 @@ pub fn run() -> anyhow::Result<()> {
                 std::env::var("TK_PLAN_APPROVAL"),
             ) =>
         {
+            exec.provider = crate::exec::requested_provider(exec.provider.as_deref());
             crate::tui::run_tui_prompt(exec)
         }
         Ok(Command::Auto(exec)) => crate::models::EXEC_LISTING
