@@ -26,6 +26,92 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def message_text(message):
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list) and all(
+        part.get("type") in ("text", "input_text") and isinstance(part.get("text"), str)
+        for part in content
+    ):
+        return "\n".join(part["text"] for part in content)
+    return None
+
+
+def check_read_turn(messages, prompt, answer, fx=False):
+    users, calls, results = [], [], []
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        if role == "user" and message_text(message) == prompt:
+            users.append(index)
+        if fx:
+            content = message.get("content")
+            for part in content if isinstance(content, list) else []:
+                if role == "assistant" and part.get("type") == "tool-call":
+                    calls.append(
+                        (
+                            index,
+                            part.get("toolCallId"),
+                            part.get("toolName"),
+                            part.get("input"),
+                        )
+                    )
+                elif role == "tool" and part.get("type") == "tool-result":
+                    output = part.get("output", {})
+                    results.append(
+                        (
+                            index,
+                            part.get("toolCallId"),
+                            part.get("toolName"),
+                            (
+                                output.get("value")
+                                if output.get("type") == "text"
+                                else None
+                            ),
+                        )
+                    )
+        elif role == "assistant":
+            for call in message.get("tool_calls", []):
+                function = call.get("function", {})
+                try:
+                    arguments = json.loads(function.get("arguments", "null"))
+                except (TypeError, ValueError):
+                    arguments = None
+                calls.append(
+                    (
+                        index,
+                        call.get("id"),
+                        (
+                            function.get("name")
+                            if call.get("type") == "function"
+                            else None
+                        ),
+                        arguments,
+                    )
+                )
+        elif role == "tool":
+            results.append(
+                (index, message.get("tool_call_id"), "read", message_text(message))
+            )
+    check(len(calls) == len(results) == 1, "expected one read call and result")
+    call_index, call_id, call_name, arguments = calls[0]
+    result_index, result_id, result_name, text = results[0]
+    name = "read_file" if fx else "read"
+    check(
+        any(user_index < call_index for user_index in users)
+        and call_index < result_index
+        and call_id == result_id == "call_1"
+        and call_name == result_name == name
+        and arguments == {"path": "evidence.txt"},
+        "wrong read prompt/call/result sequence",
+    )
+    check(
+        isinstance(text, str)
+        and (answer in text if fx else text.splitlines()[-1:] == ["1:" + answer]),
+        "wrong read result contents",
+    )
+
+
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -154,17 +240,19 @@ def sample(binary, server, case):
                 body["stream"] is True and body["model"] == MODEL,
                 "wrong stream or model",
             )
+            first_user = next(
+                (m for m in body.get("messages", []) if m["role"] == "user"),
+                None,
+            )
+            check(
+                first_user is not None and message_text(first_user) == prompt,
+                f"wrong first user prompt: {first_user}",
+            )
         if case == "read":
             check(
                 server.answer not in str(server.posts[0]), "fixture leaked before read"
             )
-            tools = [m for m in server.posts[1][1]["messages"] if m["role"] == "tool"]
-            check(
-                len(tools) == 1
-                and tools[0]["tool_call_id"] == "call_1"
-                and tools[0]["content"].splitlines()[-1] == "1:" + server.answer,
-                f"wrong read result: {tools}",
-            )
+            check_read_turn(server.posts[1][1]["messages"], prompt, server.answer)
         result = json.loads(stdout)
         check(
             result["ok"] is True
@@ -197,9 +285,13 @@ def main():
         finally:
             server.shutdown()
     print(f"1 warmup + {RUNS} interleaved rounds; median [min, max]")
+    # Linux wait4 includes the Python parent's resident set before exec.
+    labels = ("wall ms", "CPU ms")
+    if sys.platform == "darwin":
+        labels += ("peak RSS MiB",)
     for case, rows in samples.items():
         print(f"{case}: POST={CASES[case]} per run")
-        for label, values in zip(("wall ms", "CPU ms", "peak RSS MiB"), zip(*rows)):
+        for label, values in zip(labels, zip(*rows)):
             print(
                 f"  {label:12} {median(values):.2f} [{min(values):.2f}, {max(values):.2f}]"
             )

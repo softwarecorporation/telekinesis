@@ -12,7 +12,7 @@ import tempfile
 import threading
 from http.server import HTTPServer
 
-from cli import Provider, check, measure, timeout
+from cli import Provider, check, check_read_turn, measure, message_text, timeout
 
 PROMPT = "Reply READY."
 MODEL = "gpt-5"
@@ -178,20 +178,31 @@ def sample(name, binary, server, version):
         elif read:
             check(len(server.posts) == 2, str([p for p, _ in server.posts]))
             first, second = (body for _, body in server.posts)
-            messages = second["prompt" if name == "fx" else "messages"]
+            key = "prompt" if name == "fx" else "messages"
             check(
-                args[-1] in str(first) and server.answer not in str(first), "bad prompt"
+                any(
+                    m.get("role") == "user" and message_text(m) == args[-1]
+                    for m in first.get(key, [])
+                )
+                and server.answer not in str(first),
+                "bad prompt",
             )
-            check(
-                any(m["role"] == "tool" and server.answer in str(m) for m in messages),
-                "missing file contents in tool result",
+            check_read_turn(
+                second.get(key, []), args[-1], server.answer, fx=name == "fx"
             )
             check(stdout.strip() == server.answer, repr(stdout))
         else:
             check(len(server.posts) == 1, str([p for p, _ in server.posts]))
             path, body = server.posts[0]
+            key = (
+                "prompt" if name == "fx" else "input" if name == "codex" else "messages"
+            )
             check(
-                PROMPT in str(body) and stdout.strip() == server.answer,
+                any(
+                    m.get("role") == "user" and message_text(m) == PROMPT
+                    for m in body.get(key, [])
+                )
+                and stdout.strip() == server.answer,
                 f"{name} {path}: {stdout!r}",
             )
         return metrics, stdout.strip()
