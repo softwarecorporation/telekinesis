@@ -15,7 +15,14 @@ tokens per request and no harness-wide request count limit. Generation uses
 the task's time, CPU and memory limits. The host forwards native Responses
 requests and converts text Chat Completions and function calls to Responses.
 It buffers replies before delivering them. Clients retain their own tool sets,
-prompts and orchestration. The two tk builds use default features without PGO.
+prompts and orchestration. The bridge handles one inference request at a time
+per attempt, so workers share that queue. Pikachu, Pi, OMP and Crush receive
+128,000-token context metadata. The host enforces medium reasoning upstream.
+The `tk` build uses `ff7611e` and `candidate` uses `9b203b2`, both with default
+features and no PGO. Neither includes the later `89e6f5c` delegation retest.
+Both retain Rotary's default of 50 iterations per agent, including the final
+answer. This is separate from the removed shared request cap: one attempt can
+use more than 50 requests across the lead agent and its workers.
 
 * DeepSWE: only committed changes count. Pier 0.3.1 replays the patch as a
   commit, then the task collects it for a separate verifier. The captured and
@@ -96,7 +103,8 @@ python3 -B bench/luna/panel.py "$work/pro"
 
 The last command lists fixtures without inference. **Live Astra runs have no
 spending ceiling.** Review rates in `meter.py` before enabling paid calls.
-The ledger tracks estimated charges and holds $22 per pending or unknown request.
+The ledger estimates an upper cost by pricing all uncached input as cache writes.
+It holds $22 per pending or unknown request. Neither figure is a provider bill.
 Set `TK_BENCH_OPENAI_API_KEY` through a secret manager on the host only. Run
 `python3 -B bench/luna/panel.py "$work/pro" --live` to start. Keep `.amp/in/`
 private. It contains model traffic and patches. Do not run two copies.

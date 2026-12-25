@@ -17,17 +17,32 @@ def read(batch):
             trial = result.parent.name
             if trial != '.'.join([batch, row['suite'], row['task'], row['client'], str(row['repeat'])]):
                 raise ValueError(trial)
-            totals = db.execute('SELECT count(*),sum(input),sum(output),sum(cached),sum(status IS NOT 200),sum(charge) '
-                                'FROM calls WHERE trial=?', (trial,)).fetchone()
-            if (totals[:5] != (row['calls'], row['input'], row['output'], row['cached'], 0)
+            calls = db.execute('SELECT input,output,cached,status,charge FROM calls WHERE trial=?', (trial,)).fetchall()
+            cost = 0
+            for n, out, cached, status, charge in calls:
+                if status != 200 or not 0 <= cached <= n or out < 0:
+                    raise ValueError(f'invalid usage: {trial}')
+                # Recompute the estimate per request in nanodollars before rounding.
+                write, read_rate, generated = (10_000, 400, 40_000) if n <= 272_000 else (20_000, 800, 60_000)
+                expected = ((n - cached) * write + cached * read_rate + out * generated + 999) // 1000
+                if charge != expected:
+                    raise ValueError(f'charge mismatch: {trial}')
+                cost += expected
+            totals = tuple(sum(c[i] for c in calls) for i in range(3))
+            if (len(calls) != row['calls'] or totals != (row['input'], row['output'], row['cached'])
                     or row['patch_sha256'] != digest(result.with_name('model.patch'))):
                 raise ValueError(f'usage or patch mismatch: {trial}')
-            jobs = (json.loads(p.read_text()) for p in result.parent.glob(f"{row['suite']}-*/grade/*/result.json"))
-            verified, = (j for j in jobs if j['finished_at'] and j['exception_info'] is None)
+            marker = result.with_name('accepted_job')
+            accepted = marker.read_text() if marker.exists() else None
+            jobs = ((p, json.loads(p.read_text())) for p in result.parent.glob(f"{row['suite']}-*/grade/*/result.json")
+                    if accepted is None or p.parents[2].name == accepted)
+            (path, verified), = ((p, j) for p, j in jobs if j['finished_at'] and j['exception_info'] is None)
+            if row['suite'] == 'pro' and not json.loads((path.parent / 'verifier/output.json').read_text())['tests']:
+                raise ValueError(f'no parsed tests: {trial}')
             if (verified['task_name'].split('/')[-1] != row['task']
                     or verified['verifier_result']['rewards']['reward'] != row['passed']):
                 raise ValueError(f'verifier mismatch: {trial}')
-            yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=totals[-1] / 1e6)
+            yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=cost / 1e6)
 
 
 def report(rows, fixed=True, clients=CLIENTS):

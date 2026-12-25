@@ -20,7 +20,7 @@ official task timeout without a shared request cap. We exclude the earlier
 
 In a [separate 50-request aiomonitor retest](bench/luna/ASTRA.md#aiomonitor-delegation-retest),
 tk passed 5/5 attempts after we changed its guidance to keep a new API and its
-callers with one agent. The previous build passed 0/5. Mean cost fell from
+callers with one agent. The previous build passed 0/5. Mean estimated cost fell from
 $1.598 to $1.255, but mean time rose from 254 to 309 seconds on this issue.
 
 ### GPT-6 Luna on Pikachu’s 24 tasks

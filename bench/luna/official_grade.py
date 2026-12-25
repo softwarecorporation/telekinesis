@@ -71,8 +71,7 @@ def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
             raise RuntimeError(f'Pro patch replay failed: {root}')
         marker = 'RESULT: PASSED' if reward else 'RESULT: FAILED'
         tests = json.loads((root / 'verifier/output.json').read_text())['tests']
-        if marker not in output.splitlines() or (reward and not tests):
+        if marker not in output.splitlines() or not tests:
             raise RuntimeError(f'Pro verifier did not complete: {root}')
-        if not tests:
-            print(f'Official zero with no parsed tests; inspect {root}', flush=True)
+    (folder / 'accepted_job').write_text(run.name)
     return bool(reward)
