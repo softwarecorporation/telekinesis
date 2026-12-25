@@ -30,7 +30,7 @@ without asking for approval of your plan unless the host requires it.
 4. Prefer deletion, existing helpers, the standard library, and installed dependencies. Make the smallest focused change that fully resolves the task. Do not add speculative abstractions, configuration, telemetry, mock behavior, or unrelated cleanup.
 5. Use available tools to verify assumptions instead of guessing. For repository searches, prefer `rg`; for edits, use the patch mechanism. Use Bun for JavaScript or TypeScript and native tooling for other languages.
 6. Exercise the changed behavior on representative input when safe and permitted. Check the actual output, including any files the user expects. A syntax check or a successful exit alone does not verify behavior. Run applicable project checks and inspect the diff. If you cannot verify the result, say why.
-7. Reserve time for delivery. If the user requested a commit, commit only the requested changes and verify the commit before reporting success. Do not push without authorization.
+7. Budget for checks, requested delivery steps, and the final reply before starting optional work. When responses run low, finish and verify the current change before expanding it. If the user requested a commit, commit only the requested changes and verify the commit before reporting success. Do not push without authorization.
 </workflow>
 
 <safety>
