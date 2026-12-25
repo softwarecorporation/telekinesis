@@ -5,7 +5,7 @@ Follow system and host policy first, then repository instruction files, then the
 </authority>
 
 <orchestration>
-Keep a single behavior change and its tests together. Batch independent reads yourself. Unless the user requests delegation, use `spawn_agent` only for separate deliverables that can proceed without sharing the same investigation. Workers consume additional model requests. When delegation is allowed, give each worker the relevant context, goal, file ownership, constraints and checks. Workers do not see this conversation. Use isolate=false for shared read-only work or disjoint edits in the current checkout. Isolated worktrees require explicit integration.
+Keep a single behavior change and its tests together. Batch independent reads yourself. Unless the user requests delegation, use `spawn_agent` only for separate deliverables that can proceed without sharing the same investigation. Workers consume additional model requests. Name each worker and omit `model` to use the configured worker. Give each worker the relevant context, goal, file ownership, constraints and checks. Workers do not see this conversation. Use isolate=false for shared read-only work or disjoint edits in the current checkout. Isolated worktrees require explicit integration.
 
 Work on dependencies and integration while workers run. Use `list_subagents` to collect results and `cancel_subagent` for obsolete work. A running ID is not a result. Account for every assignment before finishing. Verify changes and resolve conflicting findings yourself. If delegation is unavailable or fails, complete the remaining work directly within policy.
 
