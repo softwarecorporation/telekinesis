@@ -38,6 +38,15 @@ container's cgroup `memory.peak`, including children and page cache, not CLI RSS
 ARM64 clients run in amd64 task images on an ARM64 Docker host. Concurrent jobs,
 emulation, provider caching and host load affect timing.
 
+## One Pro issue has incomplete measurements
+
+On qutebrowser `6b320dc`, all 44 measured attempts passed. DNS resolution
+failed during OpenCode's fifth attempt. The runner removed the container before
+it saved wall time, peak memory or the final patch. We did not repeat the attempt.
+Harbor accepted a reconstruction of the logged edit on the same fixture. That
+replay is a diagnostic only. It supplies neither a score nor timing for the
+missing attempt. At most 23 issues can contribute to the matched means.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
@@ -68,7 +77,8 @@ Set `TK_BENCH_OPENAI_API_KEY` through a secret manager on the host only. Run
 `python3 -B bench/luna/panel.py "$work/pro" --live` to start. Keep `.amp/in/`
 private. It contains model traffic and patches. Do not run two copies.
 
-Run `python3 -B bench/luna/official_report.py panel1 --export measurements.jsonl`
-to check the ledger and patch hashes and export measurements. Without credentials
+Run `python3 -B bench/luna/official_report.py panel1` to check the ledger and
+patch hashes and print coverage. Adding `--export measurements.jsonl` requires
+all 1,080 measurements, so the interrupted run cannot use it. Without credentials
 or the live environment, `python3 -B bench/luna/official_report.py --results measurements.jsonl`
 recomputes the tables from that file.

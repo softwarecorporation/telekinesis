@@ -14,8 +14,9 @@ stdio.
 
 The [Astra evaluation protocol](bench/luna/ASTRA.md) covers a separate sample of
 12 DeepSWE and 12 SWE-bench Pro V2 issues, with five attempts per issue for each
-of nine configurations. The comparison is in progress. We exclude calibration
-issues and post-fix retests from its scores.
+of nine configurations. The comparison is in progress. A network interruption
+left one qutebrowser issue with 44 of 45 measurements. We exclude that issue
+from matched means and report calibration and post-fix retests separately.
 
 ### GPT-6 Luna on Pikachu’s 24 tasks
 
