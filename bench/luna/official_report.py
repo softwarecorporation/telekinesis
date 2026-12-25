@@ -108,7 +108,7 @@ if __name__ == '__main__':
         else:
             print(f'{args.batch}: diagnostic only, excluded from panel2')
             single_build = args.batch in ('focus1', 'combined1', 'review1', 'prefix1', 'sqlfix1',
-                                          'qutefix1', 'aiofix1', 'aiofeature1')
+                                          'qutefix1', 'aiofix1', 'aiofeature1', 'recovery1')
             report(rows, fixed=False, clients=['candidate'] if single_build else CLIENTS)
         if args.export:
             if args.batch != 'panel2' or len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:

@@ -23,6 +23,10 @@ tk passed 5/5 attempts after we changed its guidance to keep a new API and its
 callers with one agent. The previous build passed 0/5. Mean estimated cost fell from
 $1.598 to $1.255, but mean time rose from 254 to 309 seconds on this issue.
 
+The [latest build without a shared request cap](bench/luna/ASTRA.md#aiomonitor-retest-without-a-shared-request-cap)
+also passed 5/5 on aiomonitor, averaging 27 requests, 277.73 seconds, 440.87 MiB
+peak memory and $1.177 per attempt. These are five runs of one selected issue.
+
 ### GPT-6 Luna on Pikachu’s 24 tasks
 
 The [tk 0.6.32 candidate](https://github.com/softwarecorporation/telekinesis/commit/ff7611ee7109a1ec6e5c9dbd9309eda62c783c69) passed **79/120 attempts**, up from 73/120 for

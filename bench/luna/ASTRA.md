@@ -78,6 +78,29 @@ together. It launched no workers and committed a passing patch in 29–34 reques
 each time. The longer mean time compares completed work with failed attempts.
 This test cannot establish a speedup or predict accuracy on other issues.
 
+## Aiomonitor retest without a shared request cap
+
+On the same issue, [tk 8f5a6a8](https://github.com/softwarecorporation/telekinesis/commit/8f5a6a845ccfef45dc9e2ccef89a641517f5670a)
+with [Rotary d5d1528](https://github.com/softwarecorporation/rotary/commit/d5d152821889ddbab38e01da9c1699775e9d4607)
+passed five fresh DeepSWE attempts under the three-hour task timeout. These
+serial retests (`recovery1`) are separate from both the capped diagnostics
+above and the frozen comparison. Each row represents a different committed patch.
+
+| Attempt | Passed | Requests | Wall s | Peak MiB | Est. USD |
+|---|---:|---:|---:|---:|---:|
+| 1 | 1/1 | 30 | 306.43 | 446.01 | 1.744 |
+| 2 | 1/1 | 22 | 235.28 | 436.14 | 0.885 |
+| 3 | 1/1 | 28 | 296.52 | 413.59 | 1.095 |
+| 4 | 1/1 | 28 | 290.35 | 452.84 | 1.107 |
+| 5 | 1/1 | 27 | 260.08 | 455.78 | 1.055 |
+| Arithmetic mean | 100% | 27 | 277.73 | 440.87 | 1.177 |
+
+No attempt reported a persistent process inspection failure. These passes
+do not show whether a retry occurred or explain the baseline stall. In a
+separate offline Linux test, forcing the first process inspection to fail
+left the baseline waiting. The revised build retried inspection and completed
+without running the shell command twice.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
