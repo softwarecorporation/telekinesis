@@ -43,7 +43,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 rs_ai_oauth = "0.2.31"
 # Engine 0.8.0 with turn checkpoints, steering and tool feedback.
-rx4 = { git = "https://github.com/softwarecorporation/rotary", rev = "ec52b5070fb032019fc6a30e618829266339c643", default-features = false, features = ["providers", "builtin-tools"] }
+rx4 = { git = "https://github.com/softwarecorporation/rotary", rev = "a72496ac1303f789d81cd747b1f46700c223e953", default-features = false, features = ["providers", "builtin-tools"] }
 telekinesis-router = { path = "../router", version = "0.3" }
 darash = { version = "0.6.0", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "charset", "http2", "json", "rustls-tls", "stream"] }
