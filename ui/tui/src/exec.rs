@@ -333,6 +333,12 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     }
 
     sync_prewalk_model(&mut agent);
+    agent
+        .exec
+        .settlement_control()
+        .set_bash_inspection_retry_handler(|error| {
+            eprintln!("· process cleanup still unconfirmed after retry; waiting: {error}");
+        });
     // rx4 retries individual requests. Replaying the prompt can repeat completed tools.
     let work = agent.prompt(&prompt);
     let result = match &progress {
