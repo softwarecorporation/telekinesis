@@ -86,16 +86,18 @@ if __name__ == '__main__':
         parser.error('expected a batch identifier')
     else:
         rows = list(read(args.batch))
-        if args.batch == 'panel1':
+        if args.batch in ('panel1', 'panel2'):
+            if args.batch == 'panel1':
+                print('panel1: historical 50-request control, excluded from panel2')
             report(rows)
         else:
-            print(f'{args.batch}: diagnostic only, excluded from panel1')
+            print(f'{args.batch}: diagnostic only, excluded from panel2')
             single_build = args.batch in ('focus1', 'combined1', 'review1', 'prefix1', 'sqlfix1',
                                           'qutefix1', 'aiofix1', 'aiofeature1')
             report(rows, fixed=False, clients=['candidate'] if single_build else CLIENTS)
         if args.export:
-            if args.batch != 'panel1' or len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:
-                parser.error('export requires the complete panel1 sample')
+            if args.batch != 'panel2' or len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:
+                parser.error('export requires the complete panel2 sample')
             fields = ('suite task task_checksum client repeat model effort image base binary prompt scripts patch_sha256 patch_bytes '
                       'exit wall_s peak_bytes calls input output cached attempted timeout_s passed estimated_usd').split()
             with args.export.open('x') as out:

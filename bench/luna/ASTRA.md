@@ -11,8 +11,8 @@ issue. The sample does not estimate performance on the full datasets.
 Each task gets five rounds of nine configurations, with a seeded order per
 round. Each attempt starts in a new networkless task container. All clients use
 `gpt-6.3-astra`, medium reasoning, default service tier, at most 8,192 output
-tokens per request and 50 upstream requests **including workers**. Generation
-uses the task's time, CPU and memory limits. The host forwards native Responses
+tokens per request and no harness-wide request count limit. Generation uses
+the task's time, CPU and memory limits. The host forwards native Responses
 requests and converts text Chat Completions and function calls to Responses.
 It buffers replies before delivering them. Clients retain their own tool sets,
 prompts and orchestration. The two tk builds use default features without PGO.
@@ -38,14 +38,20 @@ container's cgroup `memory.peak`, including children and page cache, not CLI RSS
 ARM64 clients run in amd64 task images on an ARM64 Docker host. Concurrent jobs,
 emulation, provider caching and host load affect timing.
 
-## One Pro issue has incomplete measurements
+## The earlier capped run is a separate control
 
-On qutebrowser `6b320dc`, all 44 measured attempts passed. DNS resolution
+The original `panel1` run limited each client and its workers to 50 requests
+combined. At the 165-grade checkpoint, 17 of 18 failures had requested more
+calls and submitted no committed patch. We stopped that run and started
+`panel2` from scratch for all 24 issues, including the successes. No capped
+attempt contributes to `panel2` scores, time, memory or mean cost.
+
+In `panel1` on qutebrowser `6b320dc`, all 44 measured attempts passed. DNS resolution
 failed during OpenCode's fifth attempt. The runner removed the container before
 it saved wall time, peak memory or the final patch. We did not repeat the attempt.
 Harbor accepted a reconstruction of the logged edit on the same fixture. That
 replay is a diagnostic only. It supplies neither a score nor timing for the
-missing attempt. At most 23 issues can contribute to the matched means.
+missing attempt.
 
 ## Aiomonitor delegation retest
 
@@ -88,15 +94,15 @@ PYTHONPATH=bench/luna python3 -B -c 'import deep, panel; deep.CACHE.mkdir(parent
 python3 -B bench/luna/panel.py "$work/pro"
 ```
 
-The last command lists fixtures without inference. Review `CAP` and rates in
-`meter.py` **before enabling paid calls**. The Astra ceiling is $10,000 across
-the ledger, not a predicted bill. Each pending or unknown request holds $22.
+The last command lists fixtures without inference. **Live Astra runs have no
+spending ceiling.** Review rates in `meter.py` before enabling paid calls.
+The ledger tracks estimated charges and holds $22 per pending or unknown request.
 Set `TK_BENCH_OPENAI_API_KEY` through a secret manager on the host only. Run
 `python3 -B bench/luna/panel.py "$work/pro" --live` to start. Keep `.amp/in/`
 private. It contains model traffic and patches. Do not run two copies.
 
-Run `python3 -B bench/luna/official_report.py panel1` to check the ledger and
+Run `python3 -B bench/luna/official_report.py panel2` to check the ledger and
 patch hashes and print coverage. Adding `--export measurements.jsonl` requires
-all 1,080 measurements, so the interrupted run cannot use it. Without credentials
+all 1,080 measurements from `panel2`. Without credentials
 or the live environment, `python3 -B bench/luna/official_report.py --results measurements.jsonl`
 recomputes the tables from that file.

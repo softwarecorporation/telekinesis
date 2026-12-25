@@ -14,7 +14,7 @@ if ASTRA and not (ROOT / 'usage.db').is_file():
     raise FileNotFoundError(ROOT / 'usage.db')
 MODEL = 'gpt-6.3-astra' if ASTRA else 'gpt-6-luna'
 EFFORT = 'medium' if ASTRA else 'none'
-CAP = 10_000_000_000 if ASTRA else 25_000_000  # microdollars
+LUNA_CAP = 25_000_000  # microdollars
 # Even charging Astra's full 1,050,000 context as writes plus 8192 output
 # tokens at long rates costs at most $21.49152.
 RESERVE = 22_000_000 if ASTRA else 500_000
@@ -131,7 +131,7 @@ def forward(db, trial, path, body, log):
         body['max_output_tokens'] = 8192
     with db:
         db.execute('BEGIN IMMEDIATE')
-        if db.execute('SELECT coalesce(sum(charge),0) FROM calls').fetchone()[0] + RESERVE > CAP:
+        if not ASTRA and db.execute('SELECT coalesce(sum(charge),0) FROM calls').fetchone()[0] + RESERVE > LUNA_CAP:
             raise RuntimeError('budget exhausted')
         row = db.execute('INSERT INTO calls(trial,charge) VALUES (?,?)', (trial, RESERVE)).lastrowid
     conn = http.client.HTTPSConnection('api.openai.com', timeout=100)
@@ -179,7 +179,7 @@ def serve(proc, trial, directory):
     attempts = 0
     with proc.stdin, (directory / 'private.jsonl').open('x') as log:
         for attempts, line in enumerate(proc.stdout, 1):
-            if attempts > 50:
+            if not ASTRA and attempts > 50:
                 error = b'{"error":{"message":"Trial request budget exhausted"}}'
                 reply = 400, 'application/json', base64.b64encode(error).decode()
             else:

@@ -10,7 +10,7 @@ import tomllib
 
 from official import WORK, HERE, ROOT, ASTRA, check_exclusion
 
-DEEP = '''sql-formatter-bigquery-pipe-formatting aiomonitor-task-snapshots-diff
+DEEP = '''aiomonitor-task-snapshots-diff sql-formatter-bigquery-pipe-formatting
 awilix-async-container-initialization clack-async-autocomplete-options
 scriggo-method-declarations arktype-json-schema-refs-dependencies
 obsidian-linter-link-format-conversion optique-conditional-option-dependencies
@@ -39,7 +39,7 @@ if __name__ == '__main__':
         parser.error('wrong SWE-bench Pro revision')
     tasks = []
     for pro, deep in zip(PRO, DEEP, strict=True):
-        tasks.extend([args.pro_root / 'v2/tasks' / pro, ROOT / 'deep/tasks' / deep])
+        tasks.extend([ROOT / 'deep/tasks' / deep, args.pro_root / 'v2/tasks' / pro])
     for task in tasks:
         print(task.name, tomllib.loads((task / 'task.toml').read_text())['environment']['docker_image'], flush=True)
     if not args.live:
@@ -52,7 +52,7 @@ if __name__ == '__main__':
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for task in tasks:
             suite = 'pro' if task.name.startswith('instance_') else 'deep'
-            if len(list((WORK / 'runs').glob(f'panel1.{suite}.{task.name}.*.*/result.json'))) == 45:
+            if len(list((WORK / 'runs').glob(f'panel2.{suite}.{task.name}.*.*/result.json'))) == 45:
                 continue
             image = tomllib.loads((task / 'task.toml').read_text())['environment']['docker_image']
             if not image.startswith(('ghcr.io/scaleapi/swe-bench_pro-v2:', 'public.ecr.aws/d3j8x8q7/swe-bench-202605:')):
@@ -62,7 +62,7 @@ if __name__ == '__main__':
                 if shutil.disk_usage(WORK).free < 14 * 2**30:
                     raise RuntimeError('insufficient space for another task image')
                 sp.run(['docker','pull','--platform=linux/amd64',image], check=True)
-            sp.run([sys.executable, '-B', HERE / 'official.py', 'panel1', task, '--workers',
+            sp.run([sys.executable, '-B', HERE / 'official.py', 'panel2', task, '--workers',
                     '3' if suite == 'pro' else '2', '--live'], check=True)
             if not cached:
                 sp.run(['docker','image','rm',image], check=True)

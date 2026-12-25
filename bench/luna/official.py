@@ -106,6 +106,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if not args.batch.isidentifier() or not ASTRA:
         parser.error('use an identifier and enable TK_BENCH_ASTRA=1')
+    if args.batch == 'panel1' and not args.grade_only:
+        parser.error('panel1 used a 50-request cap; only saved patch replay is allowed')
     os.umask(0o077)
     check_exclusion()
     jobs = [(c, i) for i in args.rounds for c in random.Random(20261225 + i).sample(CLIENTS, len(CLIENTS))

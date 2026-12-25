@@ -14,11 +14,11 @@ stdio.
 
 The [Astra evaluation protocol](bench/luna/ASTRA.md) covers a separate sample of
 12 DeepSWE and 12 SWE-bench Pro V2 issues, with five attempts per issue for each
-of nine configurations. The comparison is in progress. A network interruption
-left one qutebrowser issue with 44 of 45 measurements. We exclude that issue
-from matched means and report calibration and post-fix retests separately.
+of nine configurations. The comparison is in progress. Each agent gets the
+official task timeout without a shared request cap. We exclude the earlier
+50-request runs, calibration issues and post-fix retests from matched means.
 
-In a [separate aiomonitor retest](bench/luna/ASTRA.md#aiomonitor-delegation-retest),
+In a [separate 50-request aiomonitor retest](bench/luna/ASTRA.md#aiomonitor-delegation-retest),
 tk passed 5/5 attempts after we changed its guidance to keep a new API and its
 callers with one agent. The previous build passed 0/5. Mean cost fell from
 $1.598 to $1.255, but mean time rose from 254 to 309 seconds on this issue.
