@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
-from statistics import median
+from statistics import mean
 
 from run import DEEP, HERE, LOCAL, MODEL, ROOT, TERMINAL
 
@@ -74,7 +74,7 @@ def index(rows):
 
 
 def describe(values):
-    return f'{median(values):.2f} ({min(values):.2f}–{max(values):.2f})' if values else 'n/a'
+    return f'{mean(values):.2f} ({min(values):.2f}–{max(values):.2f})' if values else 'n/a'
 
 
 def table(trials, clients, tasks, repeats=5):
@@ -84,15 +84,18 @@ def table(trials, clients, tasks, repeats=5):
         (r := trials.get((c, t, i))) and r['passed'] and r['exit'] == 0
         and r['wall_s'] <= r.get('timeout_s', 300 if t in LOCAL else 1200) for c in clients)]
     print(f'\n{len(tasks)} tasks × {repeats} attempt(s). {len(shared)} shared successful task/repeat pairs.\n')
-    print('| CLI | Graded | Passed | All repeats passed | Wall s, shared | Peak MiB, all | Calls, all | At 50 calls | Nonzero exits |')
-    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
+    print('Arithmetic means (min–max). Pass rates use complete rounds only; incomplete panels show n/a.\n')
+    print('| CLI | Graded | Passed | Pass % by round | All repeats passed | Wall s, all | Wall s, shared | Peak MiB, all | Calls, all | At 50 calls | Nonzero exits |')
+    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     for c in clients:
         rows = [trials[c, t, i] for t, i in pairs if (c, t, i) in trials]
+        rates = [100 * mean(trials[c, t, i]['passed'] for t in tasks) for i in rounds] if len(rows) == len(pairs) else []
         clean = sum(all(trials.get((c, t, i), {}).get('passed') for i in rounds) for t in tasks)
         times = [trials[c, t, i]['wall_s'] for t, i in shared]
         memory = [r['peak_bytes'] / 2**20 for r in rows]
         calls = [r['calls'] for r in rows]
-        print(f"| {c} | {len(rows)}/{len(pairs)} | {sum(r['passed'] for r in rows)} | {clean} | "
+        print(f"| {c} | {len(rows)}/{len(pairs)} | {sum(r['passed'] for r in rows)} | {describe(rates)} | {clean} | "
+              f"{describe([r['wall_s'] for r in rows])} | "
               f"{describe(times)} | {describe(memory)} | {describe(calls)} | {calls.count(50)} | "
               f"{sum(r['exit'] != 0 for r in rows)} |")
 
