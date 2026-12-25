@@ -30,7 +30,7 @@ def read(batch):
             yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=totals[-1] / 1e6)
 
 
-def report(rows, fixed=True):
+def report(rows, fixed=True, clients=CLIENTS):
     seen, binaries, fixtures = {}, {}, {}
     expected = {'deep': DEEP, 'pro': PRO}
     scripts = None
@@ -40,7 +40,7 @@ def report(rows, fixed=True):
         fixture = r['image'], r['base'], r['prompt'], r['timeout_s'], r['task_checksum']
         if scripts is None:
             scripts = r['scripts']
-        if (key in seen or client not in CLIENTS or suite not in ('deep','pro')
+        if (key in seen or client not in clients or suite not in ('deep','pro')
                 or (fixed and task not in expected[suite]) or r['scripts'] != scripts
                 or type(i) is not int or not 1 <= i <= 5 or type(r['passed']) is not bool
                 or r['model'] != 'gpt-6.3-astra' or r['effort'] != 'medium'
@@ -50,14 +50,16 @@ def report(rows, fixed=True):
         seen[key] = r
     for suite in ('deep', 'pro'):
         tasks = expected[suite] if fixed else [t for s,t in fixtures if s == suite]
-        complete = [t for t in tasks if all((suite,t,c,i) in seen for c in CLIENTS for i in range(1,6))]
+        if not tasks:
+            continue
+        complete = [t for t in tasks if all((suite,t,c,i) in seen for c in clients for i in range(1,6))]
         graded = sum(s == suite for s, *_ in seen)
-        total = len(tasks) * len(CLIENTS) * 5
+        total = len(tasks) * len(clients) * 5
         print(f'\n{suite}: {graded}/{total} graded, {len(complete)}/{len(tasks)} tasks matched' +
               (' (partial)' if graded < total else ''))
         print('| Client | Graded (all) | Passes (all) | Matched mean accuracy (round range) | Mean wall s | Mean peak MiB | Mean est. USD |')
         print('|---|---:|---:|---:|---:|---:|---:|')
-        for client in CLIENTS:
+        for client in clients:
             all_rows = [r for (s,t,c,i),r in seen.items() if s == suite and c == client]
             panel = [r for r in all_rows if r['task'] in complete]
             print(f"| {client} | {len(all_rows)} | {sum(r['passed'] for r in all_rows)} |", end=' ')
@@ -84,7 +86,11 @@ if __name__ == '__main__':
         parser.error('expected a batch identifier')
     else:
         rows = list(read(args.batch))
-        report(rows, fixed=args.batch == 'panel1')
+        if args.batch == 'panel1':
+            report(rows)
+        else:
+            print(f'{args.batch}: calibration only, excluded from panel1')
+            report(rows, fixed=False, clients=['candidate'] if args.batch in ('focus1', 'combined1') else CLIENTS)
         if args.export:
             if args.batch != 'panel1' or len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:
                 parser.error('export requires the complete panel1 sample')
