@@ -1,0 +1,74 @@
+# Astra evaluation protocol
+
+This is a local comparison on a fixed sample, not a leaderboard submission.
+[panel.py](panel.py) lists 12 [DeepSWE](https://github.com/datacurve-ai/deep-swe/tree/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea) tasks and 12 [SWE-bench Pro V2](https://github.com/scaleapi/SWE-bench_Pro-os/tree/66f92766bba642462d4bbe5479e83f91f9211862/v2) tasks.
+The sample excludes the Adaptix and OpenLibrary calibration issues. Repositories
+repeat, especially in Pro. Five fresh attempts on one issue still represent one
+issue. The sample does not estimate performance on the full datasets.
+
+## What counts
+
+Each task gets five rounds of nine configurations, with a seeded order per
+round. Each attempt starts in a new networkless task container. All clients use
+`gpt-6.3-astra`, medium reasoning, default service tier, at most 8,192 output
+tokens per request and 50 upstream requests **including workers**. Generation
+uses the task's time, CPU and memory limits. The host forwards native Responses
+requests and converts text Chat Completions and function calls to Responses.
+It buffers replies before delivering them. Clients retain their own tool sets,
+prompts and orchestration. The two tk builds use default features without PGO.
+
+* DeepSWE: only committed changes count. Pier 0.3.1 replays the patch as a
+  commit, then the task collects it for a separate verifier. The captured and
+  collected patches must match byte for byte.
+* Pro: capture the working tree including nonignored new files. Harbor 0.22.0
+  runs upstream `PatchReplayAgent` in a fresh environment. This measures fresh
+  replay only, not the in-place score. The verifier uses upstream network policy.
+
+The upstream binary reward determines success, including for empty patches and
+nonzero CLI exits. An infrastructure error is not a zero. Inspect failed jobs
+and replay the saved patch without regenerating it. Never substitute additional
+attempts for a failed solution. Do not combine different binaries in one batch.
+
+`official_report.py` shows counts for all graded attempts but computes means
+only on tasks with all 45 results. It averages the five round accuracies and
+shows their range. Arithmetic means for time, memory and estimated cost include
+unsuccessful attempts. Wall time spans CLI invocation through exit, including
+tools and inference but excluding setup and grading. Peak MiB is the generation
+container's cgroup `memory.peak`, including children and page cache, not CLI RSS.
+ARM64 clients run in amd64 task images on an ARM64 Docker host. Concurrent jobs,
+emulation, provider caching and host load affect timing.
+
+## Reproduce the sample
+
+Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
+on PATH, and the [Luna setup](README.md#prepare-the-host-and-clients) through
+step 3. Keep the same ledger across runs. In a clean checkout:
+
+```sh
+umask 077
+export TK_BENCH_ROOT="$PWD/.amp/in/luna"
+work="$PWD/.amp/in/official"
+mkdir -p "$work/lib"
+sqlite3 "$TK_BENCH_ROOT/usage.db" 'CREATE TABLE IF NOT EXISTS calls(trial, charge INTEGER, input, output, cached, status)'
+git clone https://github.com/scaleapi/SWE-bench_Pro-os "$work/pro"
+git -C "$work/pro" checkout --detach 66f92766bba642462d4bbe5479e83f91f9211862
+git worktree add --detach "$work/source" 9b203b2cb855cbd80da73c6aba8f5d2cd47d8360
+(cd "$work/source/ui/tui" && cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.36)
+install -m 755 "$work/source/ui/tui/target/aarch64-unknown-linux-gnu/release/tk" "$work/after"
+docker run --rm tk-luna-base sh -c 'cd /lib/aarch64-linux-gnu && tar -chf - ld-linux-aarch64.so.1 libc.so.6 libdl.so.2 libgcc_s.so.1 libm.so.6 libpthread.so.0 libresolv.so.2 librt.so.1 libstdc++.so.6 libz.so.1' | tar -xf - -C "$work/lib"
+export TK_BENCH_ASTRA=1
+PYTHONPATH=bench/luna python3 -B -c 'import deep, panel; deep.CACHE.mkdir(parents=True, exist_ok=True); [deep.materialize(t) for t in panel.DEEP]'
+python3 -B bench/luna/panel.py "$work/pro"
+```
+
+The last command lists fixtures without inference. Review `CAP` and rates in
+`meter.py` **before enabling paid calls**. The Astra ceiling is $10,000 across
+the ledger, not a predicted bill. Each pending or unknown request holds $22.
+Set `TK_BENCH_OPENAI_API_KEY` through a secret manager on the host only. Run
+`python3 -B bench/luna/panel.py "$work/pro" --live` to start. Keep `.amp/in/`
+private. It contains model traffic and patches. Do not run two copies.
+
+Run `python3 -B bench/luna/official_report.py panel1 --export measurements.jsonl`
+to check the ledger and patch hashes and export measurements. Without credentials
+or the live environment, `python3 -B bench/luna/official_report.py --results measurements.jsonl`
+recomputes the tables from that file.

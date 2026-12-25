@@ -13,7 +13,7 @@ import subprocess as sp
 import sys
 import time
 
-from meter import MODEL, ROOT, serve
+from meter import ASTRA, EFFORT, MODEL, ROOT, serve
 
 LOCAL = 'config_fix csv2json dedupe_emails fizzbuzz logparse median_fix rename_refactor wordfreq diffu expr_eval formula lru_ttl mdtable rate_fix refactor_statsapp todo_feature'.split()
 TERMINAL = 'ontology-kg-querying session-window-debug sound-change-cascade wal-recovery-ordering cancel-async-tasks constraints-scheduling'.split()
@@ -48,14 +48,14 @@ def agent(name, prompt):
         return ['/opt/bin/' + name, 'exec', '--json', '--provider', 'openai', '--model', MODEL, prompt], {
             'OPENAI_BASE_URL': BASE, 'OPENAI_API_KEY': token}
     from clients import command
-    return command(name, BASE, token, prompt)
+    return command(name, BASE, token, prompt, MODEL)
 
 
 def execute(container, spec, name, trial, folder, timeout):
     argv, env = agent(name, spec['prompt'])
-    if name == 'candidate':
-        argv[2:2] = ['--effort', 'none']
-    if name in ('tk', 'candidate') and spec['cwd'] == '/app':
+    if name == 'candidate' or (ASTRA and name == 'tk'):
+        argv[2:2] = ['--effort', EFFORT]
+    if not ASTRA and name in ('tk', 'candidate') and spec['cwd'] == '/app':
         # The published Ubuntu binary needs glibc 2.39 even on Debian bookworm fixtures.
         argv = ['/opt/bin/ld-linux-aarch64.so.1', '--library-path', '/opt/bin', *argv]
     env['HOME'] = '/tmp/agent'
@@ -65,7 +65,7 @@ def execute(container, spec, name, trial, folder, timeout):
     side = 'luna-' + secrets.token_hex(8)
     with (folder / 'cli.log').open('xb') as log, futures.ThreadPoolExecutor(1) as pool:
         proc = sp.Popen(['docker', 'run', '--rm', '-i', '--name', side, '--network', 'container:' + container,
-                         'tk-luna-base', 'python3', '-uc', (HERE / 'bridge.py').read_text()],
+                         'tk-luna-base', 'python3', '-uc', (HERE / 'bridge.py').read_text(), MODEL],
                         stdin=sp.PIPE, stdout=sp.PIPE, stderr=log)
         try:
             if proc.stdout.readline() != b'ready\n':
@@ -133,6 +133,8 @@ def attempt(job):
 
 
 if __name__ == '__main__':
+    if ASTRA:
+        raise SystemExit('Use official.py for Astra trials')
     parser = argparse.ArgumentParser()
     parser.add_argument('batch')
     parser.add_argument('--clients', nargs='+', default=['tk'])

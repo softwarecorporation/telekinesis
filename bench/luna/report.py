@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from statistics import mean
 
-from run import DEEP, HERE, LOCAL, MODEL, ROOT, TERMINAL
+from run import DEEP, HERE, LOCAL, ROOT, TERMINAL
 
 CORE = ['tk', 'candidate', 'pikachu', 'crush']
 ALL = CORE + ['codex', 'fx', 'omp', 'opencode', 'pi']
@@ -61,7 +61,7 @@ def index(rows):
             if (binaries.setdefault(key[0], row['binary']) != row['binary']
                     or fixtures.setdefault(key[1], fixture) != fixture):
                 raise ValueError(f'inconsistent binary or fixture: {key}')
-        if (key in trials or key[0] not in ALL or row['model'] != MODEL
+        if (key in trials or key[0] not in ALL or row['model'] != 'gpt-6-luna'
                 or type(key[2]) is not int or not 1 <= key[2] <= 5
                 or any(type(row[k]) is not int or row[k] < 0
                        for k in ('calls', 'input', 'output', 'cached', 'attempted') if k in row)

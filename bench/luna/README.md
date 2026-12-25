@@ -1,5 +1,7 @@
 # Reproduce the Luna CLI comparison
 
+For the separate GPT-6.3 Astra runs with upstream DeepSWE and SWE-bench Pro V2 verifiers, see [the Astra protocol](ASTRA.md).
+
 From the repository root, run `python3 -B bench/luna/report.py` to recompute
 the tables from the public measurements without a key, Docker or API calls.
 The instructions below cover a new evaluation.
