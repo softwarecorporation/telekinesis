@@ -12,6 +12,13 @@ stdio.
 
 ## Speed, memory and accuracy
 
+The [Astra evaluation protocol](bench/luna/ASTRA.md) covers a separate sample of
+12 DeepSWE and 12 SWE-bench Pro V2 issues, with five attempts per issue for each
+of nine configurations. The comparison is in progress. We exclude calibration
+issues and post-fix retests from its scores.
+
+### GPT-6 Luna on Pikachu’s 24 tasks
+
 The [tk 0.6.32 candidate](https://github.com/softwarecorporation/telekinesis/commit/ff7611ee7109a1ec6e5c9dbd9309eda62c783c69) passed **79/120 attempts**, up from 73/120 for
 0.6.31. We ran [Pikachu’s 24 tasks](https://github.com/govijr/Pikachu/tree/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash)
 five times per CLI with GPT-6 Luna, reasoning off and a 50-request limit.

@@ -89,8 +89,9 @@ if __name__ == '__main__':
         if args.batch == 'panel1':
             report(rows)
         else:
-            print(f'{args.batch}: calibration only, excluded from panel1')
-            report(rows, fixed=False, clients=['candidate'] if args.batch in ('focus1', 'combined1') else CLIENTS)
+            print(f'{args.batch}: diagnostic only, excluded from panel1')
+            single_build = args.batch in ('focus1', 'combined1', 'review1', 'prefix1')
+            report(rows, fixed=False, clients=['candidate'] if single_build else CLIENTS)
         if args.export:
             if args.batch != 'panel1' or len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:
                 parser.error('export requires the complete panel1 sample')
