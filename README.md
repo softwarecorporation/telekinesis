@@ -18,6 +18,11 @@ of nine configurations. The comparison is in progress. A network interruption
 left one qutebrowser issue with 44 of 45 measurements. We exclude that issue
 from matched means and report calibration and post-fix retests separately.
 
+In a [separate aiomonitor retest](bench/luna/ASTRA.md#aiomonitor-delegation-retest),
+tk passed 5/5 attempts after we changed its guidance to keep a new API and its
+callers with one agent. The previous build passed 0/5. Mean cost fell from
+$1.598 to $1.255, but mean time rose from 254 to 309 seconds on this issue.
+
 ### GPT-6 Luna on Pikachu’s 24 tasks
 
 The [tk 0.6.32 candidate](https://github.com/softwarecorporation/telekinesis/commit/ff7611ee7109a1ec6e5c9dbd9309eda62c783c69) passed **79/120 attempts**, up from 73/120 for

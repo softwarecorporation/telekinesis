@@ -47,6 +47,24 @@ Harbor accepted a reconstruction of the logged edit on the same fixture. That
 replay is a diagnostic only. It supplies neither a score nor timing for the
 missing attempt. At most 23 issues can contribute to the matched means.
 
+## Aiomonitor delegation retest
+
+We selected `aiomonitor-task-snapshots-diff` after observing a failure. These
+ten diagnostic attempts are excluded from the nine-configuration comparison.
+Both builds used the same DeepSWE fixture, Rotary revision and 50-request limit.
+The only change under `ui/tui` was the delegation guidance in `SYSTEM_PROMPT.md`.
+
+| tk build | Passed | Mean requests | Mean wall s | Mean peak MiB | Mean est. USD |
+|---|---:|---:|---:|---:|---:|
+| [Previous](https://github.com/softwarecorporation/telekinesis/commit/dadd8b8e4dda9f4298f2d8c1f5a74b212824a634) | 0/5 | 50.0 | 253.82 | 365.24 | 1.598 |
+| [Revised](https://github.com/softwarecorporation/telekinesis/commit/89e6f5cc9dcfdc1e660cd93a4371d7aa000575cd) | 5/5 | 31.2 | 309.00 | 422.80 | 1.255 |
+
+The previous build launched two workers per attempt and exhausted the shared
+budget without committing. The revised build kept the API, callers and tests
+together. It launched no workers and committed a passing patch in 29–34 requests
+each time. The longer mean time compares completed work with failed attempts.
+This test cannot establish a speedup or predict accuracy on other issues.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
