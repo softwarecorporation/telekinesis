@@ -235,6 +235,12 @@ requests do not count. A worker that the model launches with `spawn_agent`
 starts with the parent's remaining budget and tracks its own spend. Workers
 do not share a spending cap.
 
+For `gpt-6.3-astra`, `/cost` and `/budget cost` use [OpenAI's standard
+rates](https://developers.openai.com/api/docs/pricing/) with 30-minute cache
+writes. If a prompt exceeds 272,000 tokens, including cached input, the
+long-context rates apply to the whole request. `/cost` estimates main-agent
+spend only. Other service tiers and cache lifetimes can change the bill.
+
 Model, scope, and effort are persisted to `~/.telekinesis/prefs.json`.
 
 ## Slash commands

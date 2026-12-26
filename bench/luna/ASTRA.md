@@ -209,6 +209,14 @@ worker, so these retests do not measure delegated search. Mean cost and wall
 time were higher with the revised guidance. The batches ran separately on
 one issue under varying host load. Neither counts toward the matched panel.
 
+We also checked the built-in `grep` tool offline. A search for one file
+returned matches from a sibling file, and a missing path looked like a
+valid search with no matches. [Rotary now searches only the named file](https://github.com/softwarecorporation/rotary/commit/7fb8250a3ef240cf8ed81c4452a41f7b992efb1c).
+In five alternating CLI pairs on macOS and five on Linux ARM64, only the
+revised build handled all ten file searches, all ten sibling-only misses,
+and all ten missing paths correctly. Both builds found both files when
+asked to search the directory. This check adds no benchmark grades.
+
 ## Explaining that a wait timeout stops the process changed Astra’s next action
 
 In the five `navsearch1` attempts, tk called `exec wait` eight times for Go
@@ -482,6 +490,26 @@ In an interactive macOS check, the provider returned 100 input tokens
 (73 reads and 24 writes) and 15 output tokens. `/usage` went from 188 tokens
 to 115. `/cost` showed all 24 writes and kept the 73% hit rate. These checks
 used no paid calls and added no grades.
+
+## Astra estimates now distinguish ordinary input from cache writes
+
+We checked [Rotary's pricing](https://github.com/softwarecorporation/rotary/commit/9148f942b89a6928da4c0ad9f65670687aaf9a5c)
+against 10,060 saved responses from 334 graded attempts. All used standard
+service, and every cache write had a 30-minute lifetime. The longest prompt
+had 65,643 tokens. Rotary matched an independent calculation using
+[OpenAI's rates](https://developers.openai.com/api/docs/pricing/) on every
+request: $647.64 in total. The campaign ledger estimated $647.77 for the
+same requests. It prices all uncached input as writes and rounds each charge
+up to the next microdollar. We kept that upper estimate for the spending cap.
+
+We tested the long-context boundary with a local provider and the real tk
+terminal. Each first response reported 150,000 cache reads, 22,000 cache
+writes, and 1,000 output tokens. With a $1.20 limit, tk allowed a file write
+at 272,000 input tokens ($1.12) and stopped it at 272,001 ($2.22). Lowering
+the limit to $1.10 stopped the shorter request's write too. The previous
+build estimated $0 and allowed all three writes. Both builds warned about
+an unknown model and allowed its write. We ran each case in five alternating
+pairs on macOS and five on Linux ARM64. These checks add no grades.
 
 ## Fourteen passing Pro patches included generated files or worker checkouts
 
