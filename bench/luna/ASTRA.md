@@ -314,4 +314,8 @@ grade against the manifest, generation record, ledger, replayed patch and
 verifier output. Adding `--export measurements.jsonl` requires
 all 1,080 measurements from `panel2`. Without credentials
 or the live environment, `python3 -B bench/luna/official_report.py --results measurements.jsonl`
-recomputes the tables from that file.
+recomputes the tables from that file. It rejects duplicate binaries under
+different client names, inconsistent request counts, invalid timing and
+memory measurements, and costs outside the range allowed by the token totals.
+Only the private ledger has the per-request counts needed to check the exact
+rate tier and rounding for every charge.

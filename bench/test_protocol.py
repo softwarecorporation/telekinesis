@@ -2,6 +2,10 @@
 
 import copy
 import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -236,6 +240,61 @@ class ProtocolTests(unittest.TestCase):
                 with self.subTest(client=client, defect=defect):
                     with self.assertRaises(RuntimeError):
                         self.sample(client, "read", mutate)
+
+
+class AstraReportTests(unittest.TestCase):
+    def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):
+        script = Path(__file__).parent / "luna/official_report.py"
+        baseline = dict(
+            suite="deep",
+            task="aiomonitor-task-snapshots-diff",
+            repeat=1,
+            client="tk",
+            binary="a" * 64,
+            model="gpt-6.3-astra",
+            effort="medium",
+            image="fixture",
+            base="base",
+            prompt="prompt",
+            scripts={},
+            task_checksum="check",
+            passed=True,
+            exit=0,
+            wall_s=54.5,
+            timeout_s=10800,
+            peak_bytes=1000,
+            calls=2,
+            attempted=2,
+            input=100000,
+            cached=20000,
+            output=2800,
+            estimated_usd=0.92,
+        )
+        candidate = dict(baseline, client="candidate", binary="b" * 64)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "measurements.jsonl"
+            for changes in (
+                {},
+                {"binary": baseline["binary"]},
+                {"estimated_usd": 920000},
+                {"wall_s": -1},
+                {"attempted": 3},
+            ):
+                with self.subTest(changes=changes):
+                    path.write_text(
+                        json.dumps(baseline) + "\n" + json.dumps(candidate | changes)
+                    )
+                    result = subprocess.run(
+                        [sys.executable, "-B", script, "--results", path],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if changes:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn("2/540 graded, 0/12 tasks matched", result.stdout)
 
 
 if __name__ == "__main__":

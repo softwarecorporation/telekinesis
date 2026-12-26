@@ -3,6 +3,7 @@ import argparse
 import ast
 import hashlib
 import json
+import math
 from pathlib import Path
 import sqlite3
 from statistics import mean
@@ -11,6 +12,11 @@ from official import CLIENTS, WORK
 from official_grade import verified_trial
 from panel import DEEP, PRO
 from run import ROOT
+
+
+def nanodollars(n, out, cached, *, long_context):
+    write, read_rate, generated = (20_000, 800, 60_000) if long_context else (10_000, 400, 40_000)
+    return (n - cached) * write + cached * read_rate + out * generated
 
 
 def read(batch):
@@ -31,9 +37,7 @@ def read(batch):
             for n, out, cached, status, charge in calls:
                 if status != 200 or not 0 <= cached <= n or out < 0:
                     raise ValueError(f'invalid usage: {trial}')
-                # Recompute the estimate per request in nanodollars before rounding.
-                write, read_rate, generated = (10_000, 400, 40_000) if n <= 272_000 else (20_000, 800, 60_000)
-                expected = ((n - cached) * write + cached * read_rate + out * generated + 999) // 1000
+                expected = (nanodollars(n, out, cached, long_context=n > 272_000) + 999) // 1000
                 if charge != expected:
                     raise ValueError(f'charge mismatch: {trial}')
                 cost += expected
@@ -69,6 +73,23 @@ def read(batch):
             yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=cost / 1e6)
 
 
+def read_results(path):
+    for line_no, line in enumerate(path.read_text().splitlines(), 1):
+        row = json.loads(line)
+        n, out, cached, calls = (row[k] for k in ('input', 'output', 'cached', 'calls'))
+        if (any(type(x) is not int or x < 0 for x in (n, out, cached, calls, row['attempted']))
+                or cached > n or not calls or calls != row['attempted']):
+            raise ValueError(f'invalid panel2 usage on line {line_no}')
+        # Aggregate tokens lose per-request rate tiers and rounding. Bound the cost
+        # with both tiers and allow each call to round up to the next microdollar.
+        low = (nanodollars(n, out, cached, long_context=False) + 999) // 1000
+        high = (nanodollars(n, out, cached, long_context=n > 272_000) + 999 * calls) // 1000
+        usd = row['estimated_usd']
+        if type(usd) not in (int, float) or not low / 1e6 <= usd <= high / 1e6:
+            raise ValueError(f'estimated USD inconsistent with usage on line {line_no}')
+        yield row
+
+
 def report(rows, fixed=True, clients=CLIENTS):
     seen, binaries, fixtures = {}, {}, {}
     expected = {'deep': DEEP, 'pro': PRO}
@@ -82,11 +103,16 @@ def report(rows, fixed=True, clients=CLIENTS):
         if (key in seen or client not in clients or suite not in ('deep','pro')
                 or (fixed and task not in expected[suite]) or r['scripts'] != scripts
                 or type(i) is not int or not 1 <= i <= 5 or type(r['passed']) is not bool
+                or type(r['exit']) is not int or type(r['peak_bytes']) is not int or r['peak_bytes'] <= 0
+                or any(type(r[k]) not in (int, float) or not math.isfinite(r[k]) or r[k] <= 0
+                       for k in ('wall_s', 'timeout_s'))
                 or r['model'] != 'gpt-6.3-astra' or r['effort'] != 'medium'
                 or binaries.setdefault(client, r['binary']) != r['binary']
                 or fixtures.setdefault((suite, task), fixture) != fixture):
             raise ValueError(f'invalid or unmatched trial {key}')
         seen[key] = r
+    if fixed and len(set(binaries.values())) != len(binaries):
+        raise ValueError('distinct panel clients must use distinct binaries')
     for suite in ('deep', 'pro'):
         tasks = expected[suite] if fixed else [t for s,t in fixtures if s == suite]
         if not tasks:
@@ -132,7 +158,7 @@ if __name__ == '__main__':
     if args.results:
         if args.export:
             parser.error('export requires a live batch')
-        report(json.loads(line) for line in args.results.read_text().splitlines())
+        report(read_results(args.results))
     elif not args.batch.isidentifier():
         parser.error('expected a batch identifier')
     else:
