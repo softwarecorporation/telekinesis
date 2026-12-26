@@ -195,6 +195,39 @@ worker, so these retests do not measure delegated search. Mean cost and wall
 time were higher with the revised guidance. The batches ran separately on
 one issue under varying host load. Neither counts toward the matched panel.
 
+## Explaining that a wait timeout stops the process changed Astra’s next action
+
+In the five `navsearch1` attempts, tk called `exec wait` eight times for Go
+tests. Five waits of 1–60 seconds stopped the process group. Three waits of
+400–600 seconds finished successfully. A short wait cannot poll the process:
+once the deadline expires, another wait cannot recover it.
+
+We replayed each of the eight requests five times per version, changing only
+[Rotary’s `exec` description](https://github.com/softwarecorporation/rotary/commit/adcc51d33248b776f9eeea4b4158598893492090).
+The previous wording ran first in 20 of 40 pairs. We counted explicit waits
+for the same process. All other decisions were shell calls.
+
+| Original outcome | Description | Wait ≤60 s | Wait >60 s | Shell call |
+|---|---|---:|---:|---:|
+| Stopped (5 contexts) | Previous | 23 | 1 | 1 |
+| Stopped (5 contexts) | Revised | 0 | 25 | 0 |
+| Finished (3 contexts) | Previous | 0 | 11 | 4 |
+| Finished (3 contexts) | Revised | 0 | 10 | 5 |
+
+The 25 revised waits in the first group ranged from 120 to 300 seconds.
+Twelve chose 120 seconds, which may still be too short. All three finished
+contexts already contained a previous timeout. These histories come from the
+same five attempts, so they are not independent. We executed none of the 80
+suggested actions. This diagnostic (`waitdecision1`, $2.306 estimated) does
+not measure completion, accuracy or speed and contributes no panel grades.
+
+Separately, a local provider drove the real CLI through a short-lived shell
+fixture. With a one-second wait, the child never wrote its completion file
+and a second wait could not find the process. With four seconds, the file
+appeared and the shell exited 0. Both builds behaved this way in five
+alternating pairs on each of macOS and Linux ARM64. Only the description
+changed.
+
 ## Background results moved an unchanged todo list
 
 Across 802 requests from 35 diagnostic attempts on seven issues, six requests
