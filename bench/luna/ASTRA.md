@@ -127,24 +127,23 @@ reused more input, but these five attempts per build cannot establish whether
 the changes affected accuracy. The retests ran separately from the panel,
 so the wall times also reflect differences in host load.
 
-## Five Navidrome retests finished before the deadline
+## All ten Navidrome retest patches passed, but two commands timed out
 
 On SWE-bench Pro V2 Navidrome `27875ba`, both frozen tk builds reached the
-3,000-second deadline in round one. Harbor still accepted both patches.
-A separate retry-only build logged a process inspection timeout after its
-retry. The [Rotary change](https://github.com/softwarecorporation/rotary/commit/07ad9bd3f916a384d4bea1d78c0f2c10503e6593)
+3,000-second deadline in each of the first two rounds. Harbor still accepted
+all four patches. The [Rotary change](https://github.com/softwarecorporation/rotary/commit/07ad9bd3f916a384d4bea1d78c0f2c10503e6593)
 lets Linux check `/proc` when the inspection command times out.
 
-We ran [the revised tk build](https://github.com/softwarecorporation/telekinesis/commit/d2e24a7b124fdf746af60262b7a5cd64ede3dc96)
-five times on the same fixture after observing the stall. All five commands
-exited normally. Harbor ran `TestMime` and `TestServer` on each distinct patch;
-both tests passed each time. These diagnostics (`navprocfs1`) are excluded
-from the panel.
+After observing the stall, we ran each diagnostic build five times on the
+same fixture. Harbor passed `TestMime` and `TestServer` on all ten distinct
+patches. Neither diagnostic batch counts toward the panel.
 
-| Passed | Timeouts | Mean requests | Mean wall s (range) | Mean peak MiB | Mean est. USD |
-|---:|---:|---:|---:|---:|---:|
-| 5/5 | 0/5 | 15.4 | 596.34 (435.99–739.32) | 1007.52 | 0.278 |
+| tk build | Passed | Timeouts | Mean requests | Mean wall s (range) | Mean peak MiB | Mean est. USD |
+|---|---:|---:|---:|---:|---:|---:|
+| [Retry only](https://github.com/softwarecorporation/telekinesis/commit/8f5a6a845ccfef45dc9e2ccef89a641517f5670a) (`navrecovery1`) | 5/5 | 2/5 | 12.4 | 1511.67 (479.19–3000.08) | 986.78 | 0.235 |
+| [Linux fallback](https://github.com/softwarecorporation/telekinesis/commit/d2e24a7b124fdf746af60262b7a5cd64ede3dc96) (`navprocfs1`) | 5/5 | 0/5 | 15.4 | 596.34 (435.99–739.32) | 1007.52 | 0.278 |
 
+Both timed-out commands logged a process inspection timeout after retrying.
 The logs do not show whether the fallback ran. These results cannot establish
 what caused the frozen builds to stall or how much time the change saved.
 
