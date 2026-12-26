@@ -354,6 +354,22 @@ all 98 lines every time. The old build never did. A 512-byte query found the
 last line on both builds. These offline checks do not measure Astra accuracy
 or speed and do not count toward the panel.
 
+## Follow-up pages now tell tk where to resume
+
+In the second [Scriggo retest](#all-five-separate-scriggo-retests-submitted-passing-commits),
+two follow-up reads stopped mid-line at 12,506 and 8,192 bytes. Both said
+the output was truncated. Neither gave a line number for the next request.
+The patch passed, so this observation does not explain a failed grade.
+
+We gave the CLI a 357-line file and followed only the line numbers it returned.
+The old build showed 78, 120 or 158 complete lines after the initial preview,
+depending on the page limit. [Rotary](https://github.com/softwarecorporation/rotary/commit/4d6e2385cfee6d85afa215863a1c4e00a0ea905f)
+now identifies the first omitted match. At page limits of 8,192, 12,506 and
+16,384 bytes, tk returned all 274 remaining lines in order. With a filter and
+an end line, tk returned all 131 matches. Both builds found a single late
+match without another page. We saw the same results in five alternating
+pairs per case on both macOS and Linux ARM64, using a local provider.
+
 ## A timed-out shell can still change files
 
 All 15 Navidrome diagnostic attempts above passed. Across `navrecovery1`,
