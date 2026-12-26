@@ -658,25 +658,30 @@ build estimated $0 and allowed all three writes. Both builds warned about
 an unknown model and allowed its write. We ran each case in five alternating
 pairs on macOS and five on Linux ARM64. These checks add no grades.
 
-## Fourteen passing Pro patches included generated files or worker checkouts
+## Generated files accounted for 75% of tk's patch bytes on four Pro issues
 
-On the first three matched Pro issues, Harbor accepted all 30 patches from
-the two frozen tk builds. Thirteen patches included 22 saved tool outputs.
-Two included a Git link to an isolated worker checkout, one alongside tool
-output. Both links appeared in the candidate's third round, on OpenLibrary
-`6e889f4` and Navidrome `27875ba`. Pro stages unignored files with `git add -A`.
-DeepSWE collects commits only.
+Harbor accepted all 40 patches from the two frozen tk builds on the first
+four Pro issues. Of those patches, 24 included saved tool outputs or links
+to worker checkouts. Their `.rx4` diff sections accounted for 1,124,323 of
+1,498,310 bytes across all 40 patches, including Git headers. Pro stages
+unignored files with `git add -A`. DeepSWE collects commits only.
 
-We ran the real CLI against a local provider on Linux ARM64. The lead left
-`isolate` unset, received the worker's answer, and exited. We checked the
-worker's detached checkout before staging the parent repository. Each build
-ran five times at the repository root and five times from a subdirectory
-of a linked checkout. Both frozen builds staged the worker link in all ten
-trials. With [Rotary's runtime exclusions](https://github.com/softwarecorporation/rotary/commit/ec52b5070fb032019fc6a30e618829266339c643),
-[tk](https://github.com/softwarecorporation/telekinesis/commit/920d7ecbf06c369b62ee310e2b382f76f1c7e394)
-staged none. All 30 trials preserved the four intended changes, including
-`.rx4/project.toml` and `.rx4/worktrees/README.md`. These offline checks
-did not change the accepted patches or their grades.
+All ten Element Web `cf3c899` patches included tool output, accounting for
+58 of the 80 saved files. Both checkout links appeared in the candidate's
+third round, on OpenLibrary `6e889f4` and Navidrome `27875ba`.
+
+We tested [Rotary's runtime exclusions](https://github.com/softwarecorporation/rotary/commit/ec52b5070fb032019fc6a30e618829266339c643)
+with a local provider on Linux ARM64. The lead and a worker each saved a
+long tool result. A second worker used a detached checkout. We recreated
+the 82 observed filenames with synthetic data and disposable checkouts in
+the same directories as those three new entries. Each CLI ran five times
+at a repository root and five times from a subdirectory of a linked checkout.
+
+Both frozen builds staged all 85 generated entries every time.
+[Revised tk](https://github.com/softwarecorporation/telekinesis/commit/6080e92705ee490fa8a00a37a83ef9ff2aef0466)
+staged none. All 30 trials staged all eight intended changes, including
+`.rx4/project.toml`, `.rx4/worktrees/README.md` and `ctxa-review.txt` in
+both output directories. The offline checks did not change any grade.
 
 ## Waiting for one live child no longer scans the whole process table
 
