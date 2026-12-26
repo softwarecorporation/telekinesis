@@ -436,17 +436,17 @@ fn handle_chat_sse_block(
 
 pub(crate) fn parse_token_usage(value: &Value) -> Option<TokenUsage> {
     let number = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let detail = |key: &str| {
+        value["prompt_tokens_details"][key]
+            .as_u64()
+            .or_else(|| value["input_tokens_details"][key].as_u64())
+            .unwrap_or(0) as usize
+    };
     let usage = TokenUsage {
         input_tokens: number("input_tokens").max(number("prompt_tokens")),
         output_tokens: number("output_tokens").max(number("completion_tokens")),
-        cache_read_tokens: number("cache_read_input_tokens").max(
-            value
-                .get("prompt_tokens_details")
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
-        ),
-        cache_write_tokens: number("cache_creation_input_tokens"),
+        cache_read_tokens: number("cache_read_input_tokens").max(detail("cached_tokens")),
+        cache_write_tokens: number("cache_creation_input_tokens").max(detail("cache_write_tokens")),
     };
     (usage.input_tokens > 0
         || usage.output_tokens > 0
@@ -624,7 +624,7 @@ mod tests {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let chunks = [
                 "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
-                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10}}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":6,\"cache_write_tokens\":3}}}\n\n",
                 end,
             ];
             pump_chat_sse(
@@ -633,9 +633,8 @@ mod tests {
                 Duration::from_secs(1),
             )
             .await;
-            assert!(
-                matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(u)) if u.input_tokens == 10)
-            );
+            assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(u))
+                if (u.input_tokens, u.cache_read_tokens, u.cache_write_tokens) == (10, 6, 3)));
             assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
             assert!(rx.try_recv().is_err());
         }

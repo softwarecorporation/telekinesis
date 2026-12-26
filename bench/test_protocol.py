@@ -1,7 +1,15 @@
 """Offline protocol controls: python3 -B -m unittest discover -s bench -p test_protocol.py."""
 
+from contextlib import redirect_stdout
 import copy
+import fcntl
+import hashlib
+import io
 import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -236,6 +244,160 @@ class ProtocolTests(unittest.TestCase):
                 with self.subTest(client=client, defect=defect):
                     with self.assertRaises(RuntimeError):
                         self.sample(client, "read", mutate)
+
+
+class AstraReportTests(unittest.TestCase):
+    def test_pro_pass_requires_matching_reward_and_all_required_tests(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            from official_grade import verified_trial
+
+        def save(path, **fields):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(fields))
+
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            root = run / "grade/trial"
+            verifier = root / "verifier"
+            source = run / "reference/task/agent/model.patch"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            save(root / "agent/replay.json", task="task", patch=None)
+            save(run / "tests/config.json", fail_to_pass="['new']", pass_to_pass=["existing"])
+            save(
+                run / "grade/result.json",
+                finished_at="done",
+                n_total_trials=1,
+                stats=dict(n_completed_trials=1, n_errored_trials=0),
+            )
+            save(
+                root / "result.json",
+                finished_at="done",
+                exception_info=None,
+                task_name="task",
+                task_id=dict(path=folder),
+                verifier_result=dict(rewards=dict(reward=1)),
+            )
+            new = dict(name="new", status="PASSED")
+            existing = dict(name="existing", status="PASSED")
+            optional = dict(name="optional", status="FAILED")
+            save(verifier / "output.json", tests=[new, existing, optional])
+            (verifier / "reward.txt").write_text("1")
+            (verifier / "test-stdout.txt").write_text("RESULT: PASSED\n")
+            verified_trial(run, "pro", "task", b"")
+
+            for reward, tests in (
+                (0, [new, existing]),
+                (1, [new]),
+                (1, [new | {"status": "FAILED"}, existing]),
+            ):
+                with self.subTest(reward=reward, tests=tests):
+                    (verifier / "reward.txt").write_text(str(reward))
+                    save(verifier / "output.json", tests=tests)
+                    with self.assertRaises(RuntimeError):
+                        verified_trial(run, "pro", "task", b"")
+
+    def test_report_skips_only_active_writes(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            import official_report
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "usage.db").touch()
+            trial = root / "runs/panel2.deep.clack-async-autocomplete-options.tk.1"
+            trial.mkdir(parents=True)
+            with patch.multiple(official_report, ROOT=root, WORK=root):
+                with (trial / "lock").open("a") as writer:
+                    fcntl.flock(writer, fcntl.LOCK_EX)
+                    (trial / "result.json").touch()
+                    self.assertEqual(list(official_report.read("panel2")), [])
+                with self.assertRaises(json.JSONDecodeError):
+                    list(official_report.read("panel2"))
+
+    def test_interruption_discloses_only_the_original_unfinished_trial(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            import official_report
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "usage.db").touch()
+            task = "clack-async-autocomplete-options"
+            trial = root / f"runs/panel2.deep.{task}.tk.1"
+            trial.mkdir(parents=True)
+            manifest = json.dumps(dict(suite="deep", task=task, client="tk", repeat=1)).encode()
+            (trial / "manifest.json").write_bytes(manifest)
+            (trial / "interrupted").write_text(hashlib.sha256(manifest).hexdigest())
+            with patch.multiple(official_report, ROOT=root, WORK=root), redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(list(official_report.read("panel2")), [])
+                self.assertIn(trial.name, log.getvalue())
+                for name in ("generation.json", "result.json"):
+                    (trial / name).touch()
+                    with self.subTest(name=name), self.assertRaisesRegex(ValueError, "interruption"):
+                        list(official_report.read("panel2"))
+                    (trial / name).unlink()
+                (trial / "manifest.json").write_bytes(manifest + b"\n")
+                with self.subTest("changed manifest"), self.assertRaises(ValueError):
+                    list(official_report.read("panel2"))
+                (trial / "manifest.json").write_bytes(manifest)
+                trial.rename(trial.with_name(f"panel2.deep.{task}.tk.2"))
+                with self.subTest("wrong round"), self.assertRaises(ValueError):
+                    list(official_report.read("panel2"))
+
+    def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):
+        script = Path(__file__).parent / "luna/official_report.py"
+        baseline = dict(
+            suite="deep",
+            task="aiomonitor-task-snapshots-diff",
+            repeat=1,
+            client="tk",
+            binary="a" * 64,
+            model="gpt-6.3-astra",
+            effort="medium",
+            image="fixture",
+            base="base",
+            prompt="prompt",
+            scripts={},
+            task_checksum="check",
+            patch_bytes=743,
+            passed=True,
+            exit=0,
+            wall_s=54.5,
+            timeout_s=10800,
+            peak_bytes=1000,
+            calls=2,
+            attempted=2,
+            input=100000,
+            cached=20000,
+            output=2800,
+            estimated_usd=0.92,
+        )
+        candidate = dict(baseline, client="candidate", binary="b" * 64, patch_bytes=0, passed=False)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "measurements.jsonl"
+            for changes in (
+                {},
+                {"binary": baseline["binary"]},
+                {"estimated_usd": 920000},
+                {"wall_s": -1},
+                {"patch_bytes": -1},
+                {"attempted": 3},
+            ):
+                with self.subTest(changes=changes):
+                    path.write_text(
+                        json.dumps(baseline) + "\n" + json.dumps(candidate | changes)
+                    )
+                    result = subprocess.run(
+                        [sys.executable, "-B", script, "--results", path],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if changes:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn("2/540 graded, 0/12 tasks matched", result.stdout)
+                        self.assertIn("Empty committed diffs (of which passed): candidate 1 (0)", result.stdout)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ use std::io::{stdin, IsTerminal, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use rx4::agent::Event as Rx4Event;
 use rx4::provider::Role;
@@ -333,6 +334,14 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     }
 
     sync_prewalk_model(&mut agent);
+    agent.exec.settlement_control().set_bash_inspection_backoff(
+        &[
+            Duration::ZERO,
+            Duration::from_millis(250),
+            Duration::from_secs(1),
+        ],
+        |error| eprintln!("· process cleanup still unconfirmed after retries; waiting: {error}"),
+    );
     // rx4 retries individual requests. Replaying the prompt can repeat completed tools.
     let work = agent.prompt(&prompt);
     let result = match &progress {

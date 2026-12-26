@@ -1,0 +1,197 @@
+"""Report only matched five-round panels, with incomplete attempts shown separately."""
+import argparse
+from contextlib import closing
+import fcntl
+import hashlib
+import json
+import math
+from pathlib import Path
+import sqlite3
+from statistics import mean
+
+from official import CLIENTS, WORK
+from official_grade import required_tests, verified_trial
+from panel import DEEP, PRO, interrupted
+from run import ROOT
+
+
+def nanodollars(n, out, cached, *, long_context):
+    write, read_rate, generated = (20_000, 800, 60_000) if long_context else (10_000, 400, 40_000)
+    return (n - cached) * write + cached * read_rate + out * generated
+
+
+def read(batch):
+    with closing(sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True)) as db:
+        for marker in sorted((WORK / 'runs').glob(f'{batch}.*/interrupted')):
+            if interrupted(marker.parent):
+                print(f'Interrupted, excluded from grades and means: {marker.parent.name}')
+        for result in sorted((WORK / 'runs').glob(f'{batch}.*/result.json')):
+            # The grader holds this lock until it finishes writing result.json.
+            with result.with_name('lock').open('rb') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                row = json.loads(result.read_text())
+            trial = result.parent.name
+            if trial != '.'.join([batch, row['suite'], row['task'], row['client'], str(row['repeat'])]):
+                raise ValueError(trial)
+            generation = json.loads(result.with_name('generation.json').read_text())
+            manifest = json.loads(result.with_name('manifest.json').read_text())
+            fields = 'client repeat task suite model effort image binary prompt scripts'.split()
+            if (generation != {k: v for k, v in row.items() if k != 'passed'}
+                    or manifest != {k: row[k] for k in fields}):
+                raise ValueError(f'generation or manifest mismatch: {trial}')
+            calls = db.execute('SELECT input,output,cached,status,charge FROM calls WHERE trial=?', (trial,)).fetchall()
+            cost = 0
+            for n, out, cached, status, charge in calls:
+                if status != 200 or not 0 <= cached <= n or out < 0:
+                    raise ValueError(f'invalid usage: {trial}')
+                expected = (nanodollars(n, out, cached, long_context=n > 272_000) + 999) // 1000
+                if charge != expected:
+                    raise ValueError(f'charge mismatch: {trial}')
+                cost += expected
+            totals = tuple(sum(c[i] for c in calls) for i in range(3))
+            patch = result.with_name('model.patch').read_bytes()
+            if (not calls or len(calls) != row['calls'] or totals != (row['input'], row['output'], row['cached'])
+                    or (batch == 'panel2' and row['attempted'] != len(calls))
+                    or len(patch) != row['patch_bytes'] or hashlib.sha256(patch).hexdigest() != row['patch_sha256']):
+                raise ValueError(f'usage or patch mismatch: {trial}')
+            marker = result.with_name('accepted_job')
+            accepted = marker.read_text() if marker.exists() else None
+            jobs = ((p, json.loads(p.read_text())) for p in result.parent.glob(f"{row['suite']}-*/grade/*/result.json")
+                    if accepted is None or p.parents[2].name == accepted)
+            job, = (p for p, j in jobs if j['finished_at'] and j['exception_info'] is None)
+            verified = verified_trial(job.parents[2], row['suite'], row['task'], patch)
+            if verified['verifier_result']['rewards']['reward'] != row['passed']:
+                raise ValueError(f'verifier mismatch: {trial}')
+            if row['suite'] == 'pro' and not row['passed']:
+                tests = json.loads((job.parent / 'verifier/output.json').read_text())['tests']
+                try:
+                    required = required_tests(verified, 'pro')
+                    unobserved = required.difference(t['name'] for t in tests)
+                except (OSError, KeyError, SyntaxError, ValueError, TypeError):
+                    print(f'Review {trial}: required test coverage unknown (Pro zero)')
+                else:
+                    if unobserved:
+                        print(f'Review {trial}: {len(unobserved)} of {len(required)} required tests unobserved (Pro zero)')
+            yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=cost / 1e6)
+
+
+def read_results(path):
+    for line_no, line in enumerate(path.read_text().splitlines(), 1):
+        row = json.loads(line)
+        n, out, cached, calls = (row[k] for k in ('input', 'output', 'cached', 'calls'))
+        if (any(type(x) is not int or x < 0 for x in (n, out, cached, calls, row['attempted']))
+                or cached > n or not calls or calls != row['attempted']):
+            raise ValueError(f'invalid panel2 usage on line {line_no}')
+        # Aggregate tokens lose per-request rate tiers and rounding. Bound the cost
+        # with both tiers and allow each call to round up to the next microdollar.
+        low = (nanodollars(n, out, cached, long_context=False) + 999) // 1000
+        high = (nanodollars(n, out, cached, long_context=n > 272_000) + 999 * calls) // 1000
+        usd = row['estimated_usd']
+        if type(usd) not in (int, float) or not low / 1e6 <= usd <= high / 1e6:
+            raise ValueError(f'estimated USD inconsistent with usage on line {line_no}')
+        yield row
+
+
+def report(rows, fixed=True, clients=CLIENTS):
+    seen, binaries, fixtures = {}, {}, {}
+    expected = {'deep': DEEP, 'pro': PRO}
+    scripts = None
+    for r in rows:
+        suite, task, client, i = (r[k] for k in ('suite', 'task', 'client', 'repeat'))
+        key = suite, task, client, i
+        fixture = r['image'], r['base'], r['prompt'], r['timeout_s'], r['task_checksum']
+        if scripts is None:
+            scripts = r['scripts']
+        if (key in seen or client not in clients or suite not in ('deep','pro')
+                or (fixed and task not in expected[suite]) or r['scripts'] != scripts
+                or type(i) is not int or not 1 <= i <= 5 or type(r['passed']) is not bool
+                or type(r['exit']) is not int or type(r['peak_bytes']) is not int or r['peak_bytes'] <= 0
+                or ('patch_bytes' in r and (type(r['patch_bytes']) is not int or r['patch_bytes'] < 0))
+                or any(type(r[k]) not in (int, float) or not math.isfinite(r[k]) or r[k] <= 0
+                       for k in ('wall_s', 'timeout_s'))
+                or r['model'] != 'gpt-6.3-astra' or r['effort'] != 'medium'
+                or binaries.setdefault(client, r['binary']) != r['binary']
+                or fixtures.setdefault((suite, task), fixture) != fixture):
+            raise ValueError(f'invalid or unmatched trial {key}')
+        seen[key] = r
+    if fixed and len(set(binaries.values())) != len(binaries):
+        raise ValueError('distinct panel clients must use distinct binaries')
+    for suite in ('deep', 'pro'):
+        tasks = expected[suite] if fixed else [t for s,t in fixtures if s == suite]
+        if not tasks:
+            continue
+        complete = [t for t in tasks if all((suite,t,c,i) in seen for c in clients for i in range(1,6))]
+        graded = sum(s == suite for s, *_ in seen)
+        total = len(tasks) * len(clients) * 5
+        print(f'\n{suite}: {graded}/{total} graded, {len(complete)}/{len(tasks)} tasks matched' +
+              (' (partial)' if graded < total else ''))
+        print('| Client | Graded (all) | Passes (all) | Timeouts (of which passed) | Matched mean accuracy (round range) | Mean wall s | Mean peak MiB | Mean est. USD |')
+        print('|---|---:|---:|---:|---:|---:|---:|---:|')
+        exit_notes = []
+        empty_notes = []
+        for client in clients:
+            all_rows = [r for (s,t,c,i),r in seen.items() if s == suite and c == client]
+            empty = [r for r in all_rows if r.get('patch_bytes') == 0]
+            if empty:
+                empty_notes.append(f"{client} {len(empty)} ({sum(r['passed'] for r in empty)})")
+            timeouts, other = [], []
+            for r in all_rows:
+                if r['exit'] in (124, 137) and r['wall_s'] >= r['timeout_s']:
+                    timeouts.append(r)
+                elif r['exit'] != 0:
+                    other.append(r)
+            if other:
+                exit_notes.append(f"{client} {len(other)} ({sum(r['passed'] for r in other)})")
+            panel = [r for r in all_rows if r['task'] in complete]
+            print(f"| {client} | {len(all_rows)} | {sum(r['passed'] for r in all_rows)} | "
+                  f"{len(timeouts)} ({sum(r['passed'] for r in timeouts)}) |", end=' ')
+            if panel:
+                rounds = [mean(r['passed'] for r in panel if r['repeat'] == i) for i in range(1, 6)]
+                print(f"{mean(rounds):.2%} ({min(rounds):.2%}–{max(rounds):.2%}) | {mean(r['wall_s'] for r in panel):.2f} | "
+                      f"{mean(r['peak_bytes'] for r in panel)/2**20:.2f} | {mean(r['estimated_usd'] for r in panel):.3f} |")
+            else:
+                print('— | — | — | — |')
+        if exit_notes:
+            print('\nOther nonzero CLI exits (of which passed): ' + ', '.join(exit_notes))
+        if empty_notes:
+            kind = 'committed' if suite == 'deep' else 'working-tree'
+            print(f'\nEmpty {kind} diffs (of which passed): ' + ', '.join(empty_notes))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('batch', nargs='?')
+    source.add_argument('--results', type=Path, help='Recompute from published measurements, without the private ledger')
+    parser.add_argument('--export', type=Path, help='Write verified measurements only, never prompts or transcripts')
+    args = parser.parse_args()
+    if args.results:
+        if args.export:
+            parser.error('export requires a live batch')
+        report(read_results(args.results))
+    elif not args.batch.isidentifier():
+        parser.error('expected a batch identifier')
+    else:
+        rows = list(read(args.batch))
+        if args.batch in ('panel1', 'panel2'):
+            if args.batch == 'panel1':
+                print('panel1: historical 50-request control, excluded from panel2')
+            report(rows)
+        else:
+            print(f'{args.batch}: diagnostic only, excluded from panel2')
+            single_build = args.batch in ('focus1', 'combined1', 'review1', 'prefix1', 'sqlfix1',
+                                          'qutefix1', 'aiofix1', 'aiofeature1', 'recovery1',
+                                          'awilixfix1', 'isolation1', 'navrecovery1', 'navprocfs1',
+                                          'navsearch1')
+            report(rows, fixed=False, clients=['candidate'] if single_build else CLIENTS)
+        if args.export:
+            if args.batch != 'panel2' or len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:
+                parser.error('export requires the complete panel2 sample')
+            fields = ('suite task task_checksum client repeat model effort image base binary prompt scripts patch_sha256 patch_bytes '
+                      'exit wall_s peak_bytes calls input output cached attempted timeout_s passed estimated_usd').split()
+            with args.export.open('x') as out:
+                for row in rows:
+                    print(json.dumps({k: row[k] for k in fields}), file=out)

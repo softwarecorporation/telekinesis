@@ -1390,7 +1390,6 @@ pub(crate) fn tool_result_summary(name: &str, content: &str, is_error: bool) -> 
         "edit" => "applied".to_string(),
         "bash" => content
             .lines()
-            .rev()
             .find_map(|line| {
                 line.trim()
                     .strip_prefix("(exit code: ")

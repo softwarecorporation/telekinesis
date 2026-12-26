@@ -1,5 +1,7 @@
 # Reproduce the Luna CLI comparison
 
+For the separate GPT-6.3 Astra runs with upstream DeepSWE and SWE-bench Pro V2 verifiers, see [the Astra protocol](ASTRA.md).
+
 From the repository root, run `python3 -B bench/luna/report.py` to recompute
 the tables from the public measurements without a key, Docker or API calls.
 The instructions below cover a new evaluation.
@@ -290,8 +292,10 @@ including cancellation, which later runs cap at 900 seconds. A timeout can
 still pass if the submitted work passes verification.
 
 For each report table, shared timing uses only the same task/repeat pairs where
-every listed client passes and exits zero within its deadline. The table reports median and
-minimum-to-maximum wall time on that intersection. The four-client full-suite
+every listed client passes and exits zero within its deadline. The table reports
+arithmetic means and ranges for shared times and for all attempts, including
+failures. Accuracy averages the per-round verifier pass percentages and shows
+their range. Missing attempts suppress that client's accuracy. The four-client full-suite
 table and nine-client local table therefore have different timing populations.
 Extra tasks use a separate `tk` versus `candidate` table. An empty intersection
 prints `n/a`. Shared timing is not typical latency across all attempts.

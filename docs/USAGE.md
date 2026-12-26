@@ -226,8 +226,20 @@ built-ins (and MCP tools when built with `--features mcp`), while `coding` also
 enables subagents. `cu_*` needs `--features computer-use` (or `full`);
 `web_search` needs `--features search` (or `full`); MCP discover/register needs
 `--features mcp` (or `full`). `TK_TOOL_PROFILE` cannot add compiled-out tools.
-Budget controls cap a run at 24 hours or 1,000 tool iterations; larger values
-are accepted but clamped and reported as such.
+
+`/budget time` accepts up to 24 hours in seconds. `/budget turns` accepts up
+to 1,000 tool iterations. Both commands report when they lower a larger value.
+`/budget cost` checks estimated spend after each model response. A request can
+cross the limit. If the active model has no price, `/budget` warns that its
+requests do not count. A worker that the model launches with `spawn_agent`
+starts with the parent's remaining budget and tracks its own spend. Workers
+do not share a spending cap.
+
+For `gpt-6.3-astra`, `/cost` and `/budget cost` use [OpenAI's standard
+rates](https://developers.openai.com/api/docs/pricing/) with 30-minute cache
+writes. If a prompt exceeds 272,000 tokens, including cached input, the
+long-context rates apply to the whole request. `/cost` estimates main-agent
+spend only. Other service tiers and cache lifetimes can change the bill.
 
 Model, scope, and effort are persisted to `~/.telekinesis/prefs.json`.
 
