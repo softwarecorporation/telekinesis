@@ -716,6 +716,24 @@ The previous build sent the generic countdown instead. We also checked
 one-response sessions and disabled feedback. The provider scripted the same
 actions for both builds, so this checks the warning, not Astra's decisions.
 
+## All five separate Scriggo retests submitted passing commits
+
+We reran `scriggo-method-declarations` with [tk at the last-tool-turn change](https://github.com/softwarecorporation/telekinesis/commit/8e7a8bd6f6069138572f763ef9081de8cf628f94).
+Pier passed all 48 new and 1,049 existing tests on each of five distinct
+patches. The lead committed on response 48 in the first attempt and 49 in
+the other four. It used response 50 for its final answer each time.
+No lead spawned a worker. Attempts three and five each made one oracle request.
+
+| Diagnostic | Passed | Mean requests | Mean wall s (range) | Mean peak MiB | Mean est. USD |
+|---|---:|---:|---:|---:|---:|
+| `scriggofix1` | 5/5 | 50.4 | 516.69 (472.78–548.12) | 599.86 | 8.499 |
+
+The 252 requests cost an estimated $42.49 in total. This build includes
+other changes to delegation and tool feedback. It predates the
+[verification prefix fix](#unchanged-verification-summaries-also-broke-the-prefix).
+The five attempts on this selected issue cannot isolate the effect of the
+warning. None replaces a frozen attempt or enters the matched means.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs

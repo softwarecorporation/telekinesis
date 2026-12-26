@@ -219,7 +219,7 @@ if __name__ == '__main__':
             single_build = args.batch in ('focus1', 'combined1', 'review1', 'prefix1', 'sqlfix1',
                                           'qutefix1', 'aiofix1', 'aiofeature1', 'recovery1',
                                           'awilixfix1', 'isolation1', 'navrecovery1', 'navprocfs1',
-                                          'navsearch1')
+                                          'navsearch1', 'scriggofix1')
             report(rows, fixed=False, clients=['candidate'] if single_build else CLIENTS)
         if destination:
             fields = ('suite task task_checksum client repeat model effort image base binary prompt scripts patch_sha256 patch_bytes '
