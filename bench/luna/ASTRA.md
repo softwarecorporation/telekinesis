@@ -310,6 +310,21 @@ the revised CLI showed the correct status in 15 of 15 clipped previews,
 compared with 0 of 15 before. Both builds returned the complete redacted
 output on request. These checks measure visibility, not task accuracy.
 
+## A successful Go package does not report a test count
+
+In Navidrome retests `navprocfs1` attempt 4 and `navsearch1` attempt 2,
+`go test` printed one `ok` line. tk reported zero tests passed and marked
+the count complete. The output gave no count. Both patches passed Harbor.
+
+[Rotary](https://github.com/softwarecorporation/rotary/commit/9435d71e10e9397b29fd7d5787cdb72fa7240fbe)
+now marks unreported counts as partial and skips comparisons with them.
+When Go explicitly reports no tests, tk keeps the previous check as stale.
+We replayed Go 1.26.5 output offline through five alternating CLI pairs on
+each of macOS and Linux ARM64. On each platform, the old build marked all
+30 empty runs as fresh successes. The new build marked none and preserved
+the prior failure each time. Both builds compared explicit Rust test counts
+correctly. These replays add no Astra grades.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
