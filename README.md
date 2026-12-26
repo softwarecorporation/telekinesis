@@ -15,16 +15,17 @@ stdio.
 The [Astra evaluation protocol](bench/luna/ASTRA.md) covers a separate sample of
 12 DeepSWE and 12 SWE-bench Pro V2 issues, with five attempts per issue for each
 of nine configurations. The comparison is in progress. Each agent gets the
-official task timeout without a shared request cap. We exclude the earlier
-50-request runs, calibration issues and post-fix retests from matched means.
+official task timeout without a shared request cap. We exclude the
+[calibration and capped attempts](bench/luna/ASTRA.md#calibration-and-capped-attempts-stay-separate-from-the-comparison)
+and post-fix retests from matched means.
 
 In a [separate 50-request aiomonitor retest](bench/luna/ASTRA.md#aiomonitor-delegation-retest),
 tk passed 5/5 attempts after we changed its guidance to keep a new API and its
 callers with one agent. The previous build passed 0/5. Mean estimated cost fell from
 $1.598 to $1.255, but mean time rose from 254 to 309 seconds on this issue.
 
-The [latest build without a shared request cap](bench/luna/ASTRA.md#aiomonitor-retest-without-a-shared-request-cap)
-also passed 5/5 on aiomonitor, averaging 27 requests, 277.73 seconds, 440.87 MiB
+In a [retest without a shared request cap](bench/luna/ASTRA.md#aiomonitor-retest-without-a-shared-request-cap),
+tk also passed 5/5 on aiomonitor, averaging 27 requests, 277.73 seconds, 440.87 MiB
 peak memory and $1.177 per attempt. These are five runs of one selected issue.
 
 ### GPT-6 Luna on Pikachu’s 24 tasks

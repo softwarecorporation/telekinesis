@@ -54,20 +54,38 @@ including grading. Early runs sometimes left slots idle behind a slow attempt.
 The scheduler now starts the next seeded attempt when any slot opens. Concurrent
 jobs, emulation, provider caching and host load affect timing.
 
-## The earlier capped run is a separate control
+## Calibration and capped attempts stay separate from the comparison
 
-The original `panel1` run limited each client and its workers to 50 requests
-combined. At the 165-grade checkpoint, 17 of 18 failures had requested more
-calls and submitted no committed patch. We stopped that run and started
-`panel2` from scratch for all 24 issues, including the successes. No capped
-attempt contributes to `panel2` scores, time, memory or mean cost.
+On the Adaptix and OpenLibrary calibration issues, both official verifiers
+rejected an unchanged checkout and accepted the reference fix. Those checks
+used no model attempts. The Astra calibration (`astra3`) and the first run
+(`panel1`) shared a 50-request limit across each client and its workers.
+Neither batch contributes to `panel2`.
 
-In `panel1` on qutebrowser `6b320dc`, all 44 measured attempts passed. DNS resolution
-failed during OpenCode's fifth attempt. The runner removed the container before
-it saved wall time, peak memory or the final patch. We did not repeat the attempt.
-Harbor accepted a reconstruction of the logged edit on the same fixture. That
-replay is a diagnostic only. It supplies neither a score nor timing for the
-missing attempt.
+Each row below averages all graded attempts on one issue, including failures.
+Five rounds across nine configurations give 45 possible grades per issue.
+The two incomplete rows have uneven coverage across clients.
+
+| Batch | Suite and issue | Graded | Passed | Mean accuracy | Mean wall s | Mean peak MiB | Mean est. USD |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Calibration | DeepSWE Adaptix | 45/45 | 34/45 | 75.56% | 278.31 | 307.79 | 1.550 |
+| Calibration | Pro OpenLibrary `00bec1e` | 45/45 | 45/45 | 100.00% | 51.41 | 251.21 | 0.257 |
+| `panel1` | DeepSWE aiomonitor | 34/45 | 20/34 | 58.82% | 282.55 | 504.64 | 1.773 |
+| `panel1` | DeepSWE SQL formatter | 45/45 | 41/45 | 91.11% | 223.04 | 1699.78 | 1.900 |
+| `panel1` | Pro OpenLibrary `6e889f4` | 45/45 | 44/45 | 97.78% | 83.22 | 230.29 | 0.760 |
+| `panel1` | Pro qutebrowser `6b320dc` | 44/45 | 44/44 | 100.00% | 100.17 | 369.35 | 0.263 |
+
+`panel1` ended with **149 passes in 168 grades**. In 18 of the 19 failures,
+the client requested more calls after the limit and submitted no committed
+patch. We stopped before the remaining 11 aiomonitor attempts. `panel2`
+requires fresh attempts on all 24 issues, including the earlier successes.
+
+One additional `panel1` attempt incurred charges but has no grade. DNS
+resolution failed during OpenCode's fifth qutebrowser attempt. The runner
+removed the container before it saved wall time, peak memory or the final patch.
+We kept the charges and the unresolved request reservation in the ledger.
+Harbor accepted a reconstruction of the logged edit. That diagnostic replay
+supplies neither a score nor timing for the missing attempt.
 
 ## Aiomonitor delegation retest
 
