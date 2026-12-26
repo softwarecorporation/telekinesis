@@ -101,6 +101,26 @@ separate offline Linux test, forcing the first process inspection to fail
 left the baseline waiting. The revised build retried inspection and completed
 without running the shell command twice.
 
+## Awilix retests cost less but did not improve accuracy
+
+On `awilix-async-container-initialization`, 39 of 45 official attempts failed
+the same case: a child scope needed to initialize independently of its parent.
+We selected this issue after grading. Only the frozen candidate row below
+counts toward the comparison. Each row includes five attempts on the same
+fixture, including failures. Cache share is cached input tokens divided by
+all input tokens across the five attempts.
+
+| tk build | Passed | Mean requests | Cache share | Mean wall s | Mean peak MiB | Mean est. USD |
+|---|---:|---:|---:|---:|---:|---:|
+| Frozen candidate (`panel2`) | 2/5 | 72.0 | 27.7% | 355.69 | 880.27 | 11.123 |
+| Same build as the uncapped aiomonitor retest (`awilixfix1`) | 1/5 | 36.8 | 93.0% | 308.46 | 629.15 | 1.481 |
+| Added guidance to check fresh state (`isolation1`) | 0/5 | 40.8 | 91.2% | 319.59 | 643.07 | 1.943 |
+
+We dropped the extra guidance. The revised build made fewer requests and
+reused more input, but these five attempts per build cannot establish whether
+the changes affected accuracy. The retests ran separately from the panel,
+so the wall times also reflect differences in host load.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
