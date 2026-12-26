@@ -208,6 +208,26 @@ lost the prefix every time and the updated build preserved it every time.
 These offline checks measure request order only. They do not establish a cost
 or latency saving, and they do not count toward the panel.
 
+## Clipped shell output now identifies the first incomplete line
+
+In 28 of 40 diagnostic attempts, tk clipped at least one shell result. Of 144
+distinct 8 KiB previews, 141 ended mid-line. The model retrieved one artifact,
+using an explicit line number. That 959-byte retrieval succeeded. These logs
+show how often clipping occurred, not how often it prevented a solution.
+
+We tested the CLI against a local provider with a 181-line file. The preview
+ended partway through line 84. Following the old hint returned only lines it
+already showed. Even with `start_line: 84` and `max_bytes: 16384`, the agent
+clipped the result again and created a second artifact.
+
+[Rotary](https://github.com/softwarecorporation/rotary/commit/504183403701b8b3b1bee56bcfe6cfe5f1eb9663)
+now names the first incomplete line and marks truncated pages. With the same
+16 KiB request, tk returned lines 84 through 181 in one page. We alternated
+builds five times on each of macOS and Linux ARM64. The revised build returned
+all 98 lines every time. The old build never did. A 512-byte query found the
+last line on both builds. These offline checks do not measure Astra accuracy
+or speed and do not count toward the panel.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
