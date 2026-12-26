@@ -483,6 +483,57 @@ In an interactive macOS check, the provider returned 100 input tokens
 to 115. `/cost` showed all 24 writes and kept the 73% hit rate. These checks
 used no paid calls and added no grades.
 
+## Fourteen passing Pro patches included generated files or worker checkouts
+
+On the first three matched Pro issues, Harbor accepted all 30 patches from
+the two frozen tk builds. Thirteen patches included 22 saved tool outputs.
+Two included a Git link to an isolated worker checkout, one alongside tool
+output. Both links appeared in the candidate's third round, on OpenLibrary
+`6e889f4` and Navidrome `27875ba`. Pro stages unignored files with `git add -A`.
+DeepSWE collects commits only.
+
+We ran the real CLI against a local provider on Linux ARM64. The lead left
+`isolate` unset, received the worker's answer, and exited. We checked the
+worker's detached checkout before staging the parent repository. Each build
+ran five times at the repository root and five times from a subdirectory
+of a linked checkout. Both frozen builds staged the worker link in all ten
+trials. With [Rotary's runtime exclusions](https://github.com/softwarecorporation/rotary/commit/ec52b5070fb032019fc6a30e618829266339c643),
+[tk](https://github.com/softwarecorporation/telekinesis/commit/920d7ecbf06c369b62ee310e2b382f76f1c7e394)
+staged none. All 30 trials preserved the four intended changes, including
+`.rx4/project.toml` and `.rx4/worktrees/README.md`. These offline checks
+did not change the accepted patches or their grades.
+
+## Waiting for one live child no longer scans the whole process table
+
+In the first 71 graded attempts from the two frozen tk builds, ten used
+`exec wait`. Five reported six distinct process inspection errors. Two
+retries succeeded on the same process. Three attempts reached the CLI
+deadline, but the logs don't show that inspection caused the timeouts.
+All five patches passed.
+
+[Rotary now checks the direct child without reaping it](https://github.com/softwarecorporation/rotary/commit/86790f96a6e987d308d8cb569121b64a5039ba86).
+Once the child exits, Rotary still checks for live descendants. A successful
+retry [clears only that session's error](https://github.com/softwarecorporation/rotary/commit/997a47d1a951fbc25c85ed0eb904a31facab53cb).
+
+We ran five alternating pairs of offline CLI trials per case on ARM64.
+For a shell that slept one second, wrote to both streams and exited 23,
+Linux opened `/bin/ps` a median of 84 times (77 to 95) before the change
+and once in every trial afterward. We measured CPU time separately with
+`wait4`. The ranges below cover all five trials per build.
+
+| Build | Median CPU ms before | Median CPU ms after | Median wall ms before | Median wall ms after |
+|---|---:|---:|---:|---:|
+| Linux release | 350 (334 to 474) | 24 (20 to 36) | 1,029 (1,014 to 1,207) | 1,025 (1,021 to 1,034) |
+| macOS debug | 694 (639 to 738) | 82 (77 to 90) | 1,175 (1,151 to 2,111) | 1,144 (1,122 to 1,181) |
+
+The wall times overlap. The shell still sleeps for a second, and the host
+was running the panel. Both builds preserved output and exit codes, waited
+for descendants with closed pipes and stopped timed-out commands. When the
+Linux inspector failed only while the direct child ran, the old build
+returned five errors and the new build returned five correct exits. When
+the inspector remained unavailable after exit, both reported all five
+errors. These trials used a local provider and contribute no grades.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
