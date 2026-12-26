@@ -310,6 +310,39 @@ the revised CLI showed the correct status in 15 of 15 clipped previews,
 compared with 0 of 15 before. Both builds returned the complete redacted
 output on request. These checks measure visibility, not task accuracy.
 
+## A pipeline can hide a test runner's exit status
+
+Four qutebrowser checks in three frozen tk or candidate attempts piped
+pytest through `tail`. The model saw the failure counts but no nonzero exit.
+By default, Bash reports the last command's status. All three patches later
+passed Harbor.
+
+We replayed 12 requests from 11 attempts five times per description. In each
+pair we replaced only the `bash` description, using either the pre-change
+development build or [Rotary's standalone test guidance](https://github.com/softwarecorporation/rotary/commit/eedb1d59ed05e15018caf0c7edda9291d5cef063).
+Each version went first in 30 pairs. The table counts proposed next responses.
+
+| Original check | Description | Standalone test | Piped test | Test then another command | No test |
+|---|---|---:|---:|---:|---:|
+| Piped, failures visible | Previous | 0 | 20 | 0 | 0 |
+| Piped, failures visible | Revised | 10 | 1 | 4 | 5 |
+| Piped, passes visible | Previous | 2 | 17 | 0 | 1 |
+| Piped, passes visible | Revised | 20 | 0 | 0 | 0 |
+| Standalone control | Previous | 4 | 2 | 0 | 4 |
+| Standalone control | Revised | 10 | 0 | 0 | 0 |
+
+We counted a pipeline with a trailing command once as a pipeline. Five revised
+responses inspected diffs instead of running the failing checks. Both versions
+only inspected files in all ten read controls. Test targets varied. We ran none
+of the proposed actions. This diagnostic (`shellguidance1`, $3.521 estimated)
+measures command choice and adds no official grades.
+
+Separately, a local provider drove the CLI through a real pytest fixture in
+five alternating pairs on macOS and five on Linux ARM64. Both builds showed
+the failure count but no nonzero exit after `| tail -3`. Standalone checks
+reported the correct exit and test counts for a pass, a failure, and a failure
+with clipped output in every run. The change leaves Bash behavior intact.
+
 ## A successful Go package does not report a test count
 
 In Navidrome retests `navprocfs1` attempt 4 and `navsearch1` attempt 2,
