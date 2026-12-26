@@ -370,6 +370,40 @@ an end line, tk returned all 131 matches. Both builds found a single late
 match without another page. We saw the same results in five alternating
 pairs per case on both macOS and Linux ARM64, using a local provider.
 
+## Redacting long shell output slowed the CLI before clipping
+
+Across both frozen tk builds on the first four DeepSWE and first three Pro
+issues, 427 of 2,516 distinct observed `bash` results exceeded 8 KiB. We
+counted each call once per trial, including workers. Another 14 calls had no
+observed result. Later reads revealed just three original sizes: 13,083,
+14,432 and 15,193 bytes. The logs do not give individual command timings.
+
+Rotary redacts the entire result before it clips the preview. In a separate
+macOS profile, 301 of 304 main-thread samples were in `find_prefix_runs`.
+It searched the remaining text for each credential prefix at every character.
+[Rotary now scans once per prefix](https://github.com/softwarecorporation/rotary/commit/a06120a5c1e2596af591db78a239bb972fdba4e8)
+and redacts overlapping matches in full.
+
+We compared [tk before the change](https://github.com/softwarecorporation/telekinesis/commit/2409211fad0d80a8ef777b42a3324c639bc65ffa)
+with the same code using the new Rotary revision. We alternated five pairs
+of Linux ARM64 release builds per size on a busy host. Each fresh `tk exec`
+process ran `cat` on synthetic UTF-8 text using a local provider and half a
+CPU. Both builds returned the expected preview and saved the exact file when
+clipped. Times cover process start through exit.
+
+| Output bytes | Previous mean ms | Revised mean ms | Previous median ms (range) | Revised median ms (range) |
+|---:|---:|---:|---:|---:|
+| 512 | 47.18 | 46.59 | 20.70 (19.06–93.08) | 22.51 (16.12–110.02) |
+| 8,192 | 277.40 | 28.83 | 267.09 (180.70–377.65) | 29.97 (13.95–50.82) |
+| 13,083 | 582.32 | 22.97 | 511.75 (493.41–762.25) | 21.24 (19.20–31.98) |
+| 14,432 | 754.32 | 26.10 | 759.39 (584.43–960.13) | 20.62 (20.11–47.52) |
+| 15,193 | 785.63 | 38.55 | 771.93 (660.64–970.03) | 26.33 (23.21–75.88) |
+| 34,986 | 3,907.00 | 34.32 | 3,981.97 (3,157.34–4,453.90) | 31.34 (16.25–70.37) |
+
+At 512 bytes the timings overlap. At 8,192 bytes and above, every revised
+run finished sooner. The 34,986-byte case comes from the pagination fixture.
+These offline results do not measure Astra speed or explain its timeouts.
+
 ## A timed-out shell can still change files
 
 All 15 Navidrome diagnostic attempts above passed. Across `navrecovery1`,
