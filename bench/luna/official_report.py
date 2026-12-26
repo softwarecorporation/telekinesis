@@ -1,5 +1,6 @@
 """Report only matched five-round panels, with incomplete attempts shown separately."""
 import argparse
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -46,10 +47,25 @@ def read(batch):
             accepted = marker.read_text() if marker.exists() else None
             jobs = ((p, json.loads(p.read_text())) for p in result.parent.glob(f"{row['suite']}-*/grade/*/result.json")
                     if accepted is None or p.parents[2].name == accepted)
-            run, = (p.parents[2] for p, j in jobs if j['finished_at'] and j['exception_info'] is None)
-            verified = verified_trial(run, row['suite'], row['task'], patch)
+            job, = (p for p, j in jobs if j['finished_at'] and j['exception_info'] is None)
+            verified = verified_trial(job.parents[2], row['suite'], row['task'], patch)
             if verified['verifier_result']['rewards']['reward'] != row['passed']:
                 raise ValueError(f'verifier mismatch: {trial}')
+            if row['suite'] == 'pro' and not row['passed']:
+                tests = json.loads((job.parent / 'verifier/output.json').read_text())['tests']
+                try:
+                    config = json.loads((Path(verified['task_id']['path']) / 'tests/config.json').read_text())
+                    required = set()
+                    for key in ('fail_to_pass', 'pass_to_pass'):
+                        names = config[key]
+                        # Pro fixtures contain both lists and serialized lists of strings.
+                        required.update(ast.literal_eval(names) if isinstance(names, str) else names)
+                    unobserved = required.difference(t['name'] for t in tests)
+                except (OSError, KeyError, SyntaxError, ValueError, TypeError):
+                    print(f'Review {trial}: required test coverage unknown (Pro zero)')
+                else:
+                    if unobserved:
+                        print(f'Review {trial}: {len(unobserved)} of {len(required)} required tests unobserved (Pro zero)')
             yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=cost / 1e6)
 
 

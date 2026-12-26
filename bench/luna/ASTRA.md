@@ -36,6 +36,12 @@ nonzero CLI exits. An infrastructure error is not a zero. Inspect failed jobs
 and replay the saved patch without regenerating it. Never substitute additional
 attempts for a failed solution. Do not combine different binaries in one batch.
 
+For a Pro zero, the private report flags required tests that never appeared in
+the verifier output. A failing test counts as observed. Check the runner logs
+before attributing missing tests to the patch: both a broken build and an
+interrupted verifier can stop the suite early. The flag alone changes neither
+the official reward nor the denominator.
+
 `official_report.py` counts timeouts across all graded attempts when the CLI
 exits with status 124 or 137 at or after the task deadline. For example,
 `2 (1)` means two commands timed out and one of their patches passed. That
