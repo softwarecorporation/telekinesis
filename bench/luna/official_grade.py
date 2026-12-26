@@ -9,6 +9,10 @@ import tempfile
 import tomllib
 
 
+def replay_source(run, suite, task_name):
+    return run / 'model.patch' if suite == 'deep' else run / 'reference' / task_name / 'agent/model.patch'
+
+
 def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
     if suite not in ('deep', 'pro'):
         raise ValueError(f'Unknown suite: {suite}')
@@ -16,20 +20,19 @@ def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
     folder.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix=f'{suite}-', dir=folder.resolve()))
     job = run / 'grade'
+    source = replay_source(run, suite, task.name)
     env = {k: os.environ[k] for k in ('PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT') if k in os.environ}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     if suite == 'deep':
         config = tomllib.loads((task / 'task.toml').read_text())
         if config['verifier']['environment_mode'] != 'separate':
             raise ValueError('DeepSWE requires a separate verifier')
-        source = run / 'model.patch'
         env.update(PYTHONPATH=str(Path(__file__).resolve().parent), DOCKER_DEFAULT_PLATFORM='linux/amd64')
         cmd = ['pier', 'run', '--agent-import-path', 'pier_replay:ReplayAgent',
                '--ak', f'patch={source}', '--ak', f"base={config['metadata']['base_commit_hash']}"]
     else:
         # Official V2 replay looks up instance_*/result.json in a source job.
         reference = run / 'reference' / task.name
-        source = reference / 'agent/model.patch'
         source.parent.mkdir(parents=True)
         (reference / 'result.json').write_text(json.dumps({'task_name': task.name}))
         env['PYTHONPATH'] = str(task.parents[1] / 'tooling')
@@ -39,7 +42,16 @@ def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
     with (run / 'cli.log').open('w') as log:
         sp.run([*cmd, '-p', task, '--jobs-dir', run, '--job-name', job.name, '--max-retries', '0'],
                cwd=run, env=env, stdout=log, stderr=sp.STDOUT, check=True)
+    trial = verified_trial(run, suite, task.name, patch.read_bytes())
+    (folder / 'accepted_job').write_text(run.name)
+    return bool(trial['verifier_result']['rewards']['reward'])
 
+
+def verified_trial(run: Path, suite: str, task_name: str, patch: bytes) -> dict:
+    source = replay_source(run, suite, task_name)
+    if source.read_bytes() != patch:
+        raise RuntimeError(f'Replay source differs from generated patch: {run}')
+    job = run / 'grade'
     result = json.loads((job / 'result.json').read_text())
     stats = result['stats']
     if (not result['finished_at'] or result['n_total_trials'] != 1
@@ -47,7 +59,8 @@ def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
         raise RuntimeError(f'Incomplete or failed job: {job}')
     trial_path, = job.glob('*/result.json')
     trial = json.loads(trial_path.read_text())
-    if trial['exception_info'] is not None or not trial['finished_at']:
+    if (trial['exception_info'] is not None or not trial['finished_at']
+            or trial['task_name'].split('/')[-1] != task_name):
         raise RuntimeError(f'Failed trial: {trial_path}')
     rewards = trial['verifier_result']['rewards']
     reward = rewards['reward']
@@ -58,20 +71,19 @@ def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
     output = (root / 'verifier/test-stdout.txt').read_text(errors='replace')
     if suite == 'deep':
         collected = root / 'artifacts/model.patch'
-        marker = 'model.patch applied' if source.stat().st_size else 'no model.patch submitted'
+        marker = 'model.patch applied' if patch else 'no model.patch submitted'
         if rewards.get('apply_failed') and reward == 0:
             marker = 'model.patch failed to apply'
-        if marker not in output or collected.read_bytes() != source.read_bytes():
+        if marker not in output or collected.read_bytes() != patch:
             raise RuntimeError(f'DeepSWE patch not reproduced: {root}')
     else:
         replay = json.loads((root / 'agent/replay.json').read_text())
-        expected = str(source) if source.stat().st_size else None
-        if (replay['task'] != task.name or replay['patch'] != expected
+        expected = str(source) if patch else None
+        if (replay['task'] != task_name or replay['patch'] != expected
                 or (expected and replay['apply_rc'] != 0)):
             raise RuntimeError(f'Pro patch replay failed: {root}')
         marker = 'RESULT: PASSED' if reward else 'RESULT: FAILED'
         tests = json.loads((root / 'verifier/output.json').read_text())['tests']
         if marker not in output.splitlines() or not tests:
             raise RuntimeError(f'Pro verifier did not complete: {root}')
-    (folder / 'accepted_job').write_text(run.name)
-    return bool(reward)
+    return trial

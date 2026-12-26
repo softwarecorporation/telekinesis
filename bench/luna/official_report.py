@@ -1,13 +1,15 @@
 """Report only matched five-round panels, with incomplete attempts shown separately."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
 from statistics import mean
 
 from official import CLIENTS, WORK
+from official_grade import verified_trial
 from panel import DEEP, PRO
-from run import ROOT, digest
+from run import ROOT
 
 
 def read(batch):
@@ -17,6 +19,12 @@ def read(batch):
             trial = result.parent.name
             if trial != '.'.join([batch, row['suite'], row['task'], row['client'], str(row['repeat'])]):
                 raise ValueError(trial)
+            generation = json.loads(result.with_name('generation.json').read_text())
+            manifest = json.loads(result.with_name('manifest.json').read_text())
+            fields = 'client repeat task suite model effort image binary prompt scripts'.split()
+            if (generation != {k: v for k, v in row.items() if k != 'passed'}
+                    or manifest != {k: row[k] for k in fields}):
+                raise ValueError(f'generation or manifest mismatch: {trial}')
             calls = db.execute('SELECT input,output,cached,status,charge FROM calls WHERE trial=?', (trial,)).fetchall()
             cost = 0
             for n, out, cached, status, charge in calls:
@@ -29,18 +37,18 @@ def read(batch):
                     raise ValueError(f'charge mismatch: {trial}')
                 cost += expected
             totals = tuple(sum(c[i] for c in calls) for i in range(3))
-            if (len(calls) != row['calls'] or totals != (row['input'], row['output'], row['cached'])
-                    or row['patch_sha256'] != digest(result.with_name('model.patch'))):
+            patch = result.with_name('model.patch').read_bytes()
+            if (not calls or len(calls) != row['calls'] or totals != (row['input'], row['output'], row['cached'])
+                    or (batch == 'panel2' and row['attempted'] != len(calls))
+                    or len(patch) != row['patch_bytes'] or hashlib.sha256(patch).hexdigest() != row['patch_sha256']):
                 raise ValueError(f'usage or patch mismatch: {trial}')
             marker = result.with_name('accepted_job')
             accepted = marker.read_text() if marker.exists() else None
             jobs = ((p, json.loads(p.read_text())) for p in result.parent.glob(f"{row['suite']}-*/grade/*/result.json")
                     if accepted is None or p.parents[2].name == accepted)
-            (path, verified), = ((p, j) for p, j in jobs if j['finished_at'] and j['exception_info'] is None)
-            if row['suite'] == 'pro' and not json.loads((path.parent / 'verifier/output.json').read_text())['tests']:
-                raise ValueError(f'no parsed tests: {trial}')
-            if (verified['task_name'].split('/')[-1] != row['task']
-                    or verified['verifier_result']['rewards']['reward'] != row['passed']):
+            run, = (p.parents[2] for p, j in jobs if j['finished_at'] and j['exception_info'] is None)
+            verified = verified_trial(run, row['suite'], row['task'], patch)
+            if verified['verifier_result']['rewards']['reward'] != row['passed']:
                 raise ValueError(f'verifier mismatch: {trial}')
             yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=cost / 1e6)
 
