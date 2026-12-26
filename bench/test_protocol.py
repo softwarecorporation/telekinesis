@@ -1,7 +1,10 @@
 """Offline protocol controls: python3 -B -m unittest discover -s bench -p test_protocol.py."""
 
+from contextlib import redirect_stdout
 import copy
 import fcntl
+import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -309,6 +312,35 @@ class AstraReportTests(unittest.TestCase):
                     (trial / "result.json").touch()
                     self.assertEqual(list(official_report.read("panel2")), [])
                 with self.assertRaises(json.JSONDecodeError):
+                    list(official_report.read("panel2"))
+
+    def test_interruption_discloses_only_the_original_unfinished_trial(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            import official_report
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "usage.db").touch()
+            task = "clack-async-autocomplete-options"
+            trial = root / f"runs/panel2.deep.{task}.tk.1"
+            trial.mkdir(parents=True)
+            manifest = json.dumps(dict(suite="deep", task=task, client="tk", repeat=1)).encode()
+            (trial / "manifest.json").write_bytes(manifest)
+            (trial / "interrupted").write_text(hashlib.sha256(manifest).hexdigest())
+            with patch.multiple(official_report, ROOT=root, WORK=root), redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(list(official_report.read("panel2")), [])
+                self.assertIn(trial.name, log.getvalue())
+                for name in ("generation.json", "result.json"):
+                    (trial / name).touch()
+                    with self.subTest(name=name), self.assertRaisesRegex(ValueError, "interruption"):
+                        list(official_report.read("panel2"))
+                    (trial / name).unlink()
+                (trial / "manifest.json").write_bytes(manifest + b"\n")
+                with self.subTest("changed manifest"), self.assertRaises(ValueError):
+                    list(official_report.read("panel2"))
+                (trial / "manifest.json").write_bytes(manifest)
+                trial.rename(trial.with_name(f"panel2.deep.{task}.tk.2"))
+                with self.subTest("wrong round"), self.assertRaises(ValueError):
                     list(official_report.read("panel2"))
 
     def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):

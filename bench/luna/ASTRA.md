@@ -68,6 +68,23 @@ including grading. Early runs sometimes left slots idle behind a slow attempt.
 The scheduler now starts the next seeded attempt when any slot opens. Concurrent
 jobs, emulation, provider caching and host load affect timing.
 
+## One Element Web attempt lost its CLI measurements
+
+The host runner restarted during round five of Element Web `cf3c899`.
+Harbor passed all 92 required tests on the recovered Crush checkout. The
+runner had not saved the CLI exit code, elapsed time or peak memory. We kept
+the 17 requests ($0.575201) in the ledger and did not rerun generation.
+The replay counts only as a diagnostic. The other 44 slots on this issue
+can contribute to graded coverage, but the issue cannot enter matched means.
+The standard export still requires all 1,080 measurements.
+
+After an interruption, replay saved generations through the official grader.
+If a paid attempt has no generation record, reconcile its manifest and charges
+before resuming. A private `interrupted` file in the trial directory contains
+the SHA-256 of the original `manifest.json`. The scheduler skips that slot
+and the report lists it separately. Both reject a mismatched manifest or
+a marker alongside `generation.json` or `result.json`.
+
 ## Calibration and capped attempts stay separate from the comparison
 
 On the Adaptix and OpenLibrary calibration issues, both official verifiers

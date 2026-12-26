@@ -2,6 +2,8 @@
 import argparse
 import concurrent.futures as futures
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import random
@@ -32,6 +34,19 @@ instance_internetarchive__openlibrary-f343c08f89c772f7ba6c0246f384b9e6c3dc0add-v
 instance_qutebrowser__qutebrowser-ff1c025ad3210506fc76e1f604d8c8c27637d88e-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'''.split()
 
 
+def interrupted(folder):
+    marker = folder / 'interrupted'
+    if not marker.is_file():
+        return False
+    manifest = (folder / 'manifest.json').read_bytes()
+    identity = '{suite}.{task}.{client}.{repeat}'.format(**json.loads(manifest))
+    if ((folder / 'generation.json').exists() or (folder / 'result.json').exists()
+            or folder.name.partition('.')[2] != identity
+            or marker.read_text().strip() != hashlib.sha256(manifest).hexdigest()):
+        raise ValueError(f'Invalid interruption marker: {folder.name}')
+    return True
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('pro_root', type=Path, help='Pinned SWE-bench_Pro-os checkout')
@@ -54,9 +69,14 @@ if __name__ == '__main__':
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for task in tasks:
             suite = 'pro' if task.name.startswith('instance_') else 'deep'
-            jobs = [(c, i) for i in range(1, 6)
-                    for c in random.Random(20261225 + i).sample(CLIENTS, len(CLIENTS))
-                    if not (WORK / 'runs' / f'panel2.{suite}.{task.name}.{c}.{i}/result.json').is_file()]
+            jobs = []
+            for i in range(1, 6):
+                for client in random.Random(20261225 + i).sample(CLIENTS, len(CLIENTS)):
+                    folder = WORK / 'runs' / f'panel2.{suite}.{task.name}.{client}.{i}'
+                    if interrupted(folder):
+                        print('skipping interrupted trial', folder.name, flush=True)
+                    elif not (folder / 'result.json').is_file():
+                        jobs.append((client, i))
             if not jobs:
                 continue
             image = tomllib.loads((task / 'task.toml').read_text())['environment']['docker_image']

@@ -11,7 +11,7 @@ from statistics import mean
 
 from official import CLIENTS, WORK
 from official_grade import required_tests, verified_trial
-from panel import DEEP, PRO
+from panel import DEEP, PRO, interrupted
 from run import ROOT
 
 
@@ -22,6 +22,9 @@ def nanodollars(n, out, cached, *, long_context):
 
 def read(batch):
     with closing(sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True)) as db:
+        for marker in sorted((WORK / 'runs').glob(f'{batch}.*/interrupted')):
+            if interrupted(marker.parent):
+                print(f'Interrupted, excluded from grades and means: {marker.parent.name}')
         for result in sorted((WORK / 'runs').glob(f'{batch}.*/result.json')):
             # The grader holds this lock until it finishes writing result.json.
             with result.with_name('lock').open('rb') as lock:
