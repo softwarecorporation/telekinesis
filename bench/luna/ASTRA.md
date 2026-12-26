@@ -744,6 +744,28 @@ explicit cleanup. Every command ran once. Five alternating pairs per case on
 Linux and macOS also preserved ordinary exits, descendant waits and timeouts.
 These checks used a local provider and did not change the frozen clients.
 
+## Both frozen builds waited after Bash exited under a tight CPU limit
+
+We ran `printf 'verified-1\n' | head -n 1` in disposable copies of the
+Scriggo image. A local provider checked the returned text and tool call ID.
+Each cell counts correct results within 15 seconds across five fresh CLI
+processes. We reversed the build order every round.
+
+| CPU limit | Process inspection | Baseline tk | Candidate tk | [Revised tk](https://github.com/softwarecorporation/telekinesis/commit/6080e92705ee490fa8a00a37a83ef9ff2aef0466) |
+|---|---|---:|---:|---:|
+| 2 CPUs | Image's `ps` available | 5/5 | 5/5 | 5/5 |
+| 0.05 CPU | Image's `ps` available | 0/5 | 0/5 | 5/5 |
+| 0.05 CPU | No `ps`, forcing `/proc` | 5/5 | 5/5 | 5/5 |
+
+In all ten waits, `/proc` showed that Bash had exited with status 0 and
+tk had not reaped it. At 0.05 CPU, five separate `ps` calls took 810 to
+1,100 ms each. Both frozen builds allow 500 ms before they wait for an
+explicit retry. [Revised Rotary can check `/proc` after a `ps` timeout](https://github.com/softwarecorporation/rotary/commit/07ad9bd3f916a384d4bea1d78c0f2c10503e6593).
+
+The official Scriggo runs use two CPUs. The stress test shows one way the
+wait can happen. It does not establish why a panel run stalled or count
+toward any grade.
+
 ## Isolated workers ran `exec` in the lead checkout
 
 In the first 81 graded attempts across the two frozen tk builds, workers
