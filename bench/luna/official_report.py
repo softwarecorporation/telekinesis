@@ -72,12 +72,14 @@ def report(rows, fixed=True, clients=CLIENTS):
         total = len(tasks) * len(clients) * 5
         print(f'\n{suite}: {graded}/{total} graded, {len(complete)}/{len(tasks)} tasks matched' +
               (' (partial)' if graded < total else ''))
-        print('| Client | Graded (all) | Passes (all) | Matched mean accuracy (round range) | Mean wall s | Mean peak MiB | Mean est. USD |')
-        print('|---|---:|---:|---:|---:|---:|---:|')
+        print('| Client | Graded (all) | Passes (all) | Timeouts (of which passed) | Matched mean accuracy (round range) | Mean wall s | Mean peak MiB | Mean est. USD |')
+        print('|---|---:|---:|---:|---:|---:|---:|---:|')
         for client in clients:
             all_rows = [r for (s,t,c,i),r in seen.items() if s == suite and c == client]
+            timeouts = [r for r in all_rows if r['exit'] in (124, 137) and r['wall_s'] >= r['timeout_s']]
             panel = [r for r in all_rows if r['task'] in complete]
-            print(f"| {client} | {len(all_rows)} | {sum(r['passed'] for r in all_rows)} |", end=' ')
+            print(f"| {client} | {len(all_rows)} | {sum(r['passed'] for r in all_rows)} | "
+                  f"{len(timeouts)} ({sum(r['passed'] for r in timeouts)}) |", end=' ')
             if panel:
                 rounds = [mean(r['passed'] for r in panel if r['repeat'] == i) for i in range(1, 6)]
                 print(f"{mean(rounds):.2%} ({min(rounds):.2%}–{max(rounds):.2%}) | {mean(r['wall_s'] for r in panel):.2f} | "

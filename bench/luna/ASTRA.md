@@ -36,8 +36,14 @@ nonzero CLI exits. An infrastructure error is not a zero. Inspect failed jobs
 and replay the saved patch without regenerating it. Never substitute additional
 attempts for a failed solution. Do not combine different binaries in one batch.
 
-`official_report.py` shows counts for all graded attempts but computes means
-only on tasks with all 45 results. It averages the five round accuracies and
+`official_report.py` counts timeouts across all graded attempts when the CLI
+exits with status 124 or 137 at or after the task deadline. For example,
+`2 (1)` means two commands timed out and one of their patches passed. That
+pass also counts in the official score. An early exit with the same status
+does not count as a timeout.
+
+The panel report computes means only on tasks with all 45 results.
+It averages the five round accuracies and
 shows their range. Arithmetic means for time, memory and estimated cost include
 unsuccessful attempts. Wall time spans CLI invocation through exit, including
 tools and inference but excluding setup and grading. Peak MiB is the generation
