@@ -597,7 +597,8 @@ In five alternating CLI pairs, the previous build reported cancellation on
 all five failed `exec wait` calls. [Rotary retained the inspection error](https://github.com/softwarecorporation/rotary/commit/56e0b97cef4b4ab73ddb43ba474e4fe2cab3e3f8)
 in all five, even after cleanup succeeded.
 
-Workers now [inherit the lead's single shell inspection retry](https://github.com/softwarecorporation/rotary/commit/86db3601587025abd955fc68d0b0fd21558ac71c).
+In the [first revision](https://github.com/softwarecorporation/rotary/commit/86db3601587025abd955fc68d0b0fd21558ac71c),
+workers inherited the lead's single shell inspection retry.
 With one failed inspection, all five revised workers finished without help.
 All five previous workers needed an explicit cleanup request. With two
 failures, the revised workers waited for one explicit request, then reported
@@ -611,6 +612,30 @@ pairs with two failed inspections, the lead saw the pending error in 0/5
 trials before the change and 5/5 afterward. Each trial needed one cleanup
 retry. None ran the shell command twice or kept the pending error after
 completion. These offline checks add no grades.
+
+## Redirected shells can finish without repeated process scans
+
+Nine frozen tk commands timed out on Pro despite passing patches. In each,
+the lead's last recorded action was a `bash` call with no visible result.
+The traces do not identify the cause. In a separate networkless Linux ARM64
+fixture, a single failed process
+inspection left both frozen builds waiting at the five-second cutoff in all
+five trials per build. The single-retry revision recovered in all five.
+
+[Rotary now waits for the direct child](https://github.com/softwarecorporation/rotary/commit/dc55883f6c9e8494ccbc5117d1ac6102537ffe6f)
+before checking descendants, even if the shell redirects both output streams.
+In five alternating Linux release pairs, a half-second redirected command
+needed one process scan instead of a median of 45 (43 to 49). Median wall
+time hardly changed: 520 ms (517 to 525) before and 521 ms (517 to 530) after.
+
+`tk exec` [retries the inspection](https://github.com/softwarecorporation/rotary/commit/80f3f09fd94310ea8bffa9e222e1886a1ebc81e5)
+immediately, then after 250 ms and one second. With two or three consecutive
+failures, the previous revision was still waiting after five seconds in all
+ten trials. The new build returned the correct exit code in all ten. When
+every inspection failed, both builds reported the error once and waited for
+explicit cleanup. Every command ran once. Five alternating pairs per case on
+Linux and macOS also preserved ordinary exits, descendant waits and timeouts.
+These checks used a local provider and did not change the frozen clients.
 
 ## Reproduce the sample
 
