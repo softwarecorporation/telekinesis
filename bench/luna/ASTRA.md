@@ -88,6 +88,19 @@ including grading. Early runs sometimes left slots idle behind a slow attempt.
 The scheduler now starts the next seeded attempt when any slot opens. Concurrent
 jobs, emulation, provider caching and host load affect timing.
 
+## All 45 qutebrowser patches passed the required tests
+
+For qutebrowser `6b320dc`, the [Pro V2 verifier](https://github.com/scaleapi/SWE-bench_Pro-os/blob/66f92766bba642462d4bbe5479e83f91f9211862/v2/tasks/instance_qutebrowser__qutebrowser-6b320dc18662580e1313d2548fdd6231d2a97e6d-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d/tests/test.sh#L203-L214)
+scored 985 of the 1,046 tests it ran. All 45 patches passed all 985.
+Both unchanged controls failed the two fail-to-pass tests and passed
+the other 983 required tests.
+
+Outside the score, the same 59 tests failed in all 47 runs, including 57
+Hypothesis fixture checks. Two more tests sometimes failed with Qt event
+loop warnings. One failed in 44 patched runs and one control. The other
+failed in 33 patched runs and neither control. These runs do not establish
+whether the patches caused either warning.
+
 ## One Scriggo package crashed before its tests ran
 
 In round two, Pikachu's Scriggo patch passed all 48 new tests and 871 of
