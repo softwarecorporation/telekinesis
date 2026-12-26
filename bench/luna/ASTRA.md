@@ -579,7 +579,14 @@ All five previous workers needed an explicit cleanup request. With two
 failures, the revised workers waited for one explicit request, then reported
 the error. Every command ran exactly once. Both builds preserved normal exits
 and genuine cancellations in five pairs per case on Linux and macOS ARM64.
-These offline checks add no grades.
+
+The lead previously saw only `stopping` and a null result while cleanup
+waited for that request. [Rotary now shows the redacted cleanup error](https://github.com/softwarecorporation/rotary/commit/eae648a6ae53d7253897b0597703d41a9ae78b14)
+in `list_subagents` until the worker finishes. In five more alternating Linux
+pairs with two failed inspections, the lead saw the pending error in 0/5
+trials before the change and 5/5 afterward. Each trial needed one cleanup
+retry. None ran the shell command twice or kept the pending error after
+completion. These offline checks add no grades.
 
 ## Reproduce the sample
 
