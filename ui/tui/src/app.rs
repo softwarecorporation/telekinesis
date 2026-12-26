@@ -4248,6 +4248,10 @@ mod tests {
             tool_result_summary("bash", "permission denied\n(exit code: -1)", false),
             "failed · exit -1"
         );
+        assert_eq!(
+            tool_result_summary("bash", "(exit code: 23)\nnested log\n(exit code: 4)", false),
+            "failed · exit 23"
+        );
         assert_eq!(tool_result_summary("bash", "hello\n", false), "hello");
     }
 

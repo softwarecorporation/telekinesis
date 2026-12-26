@@ -2655,7 +2655,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "rx4"
 version = "0.8.0"
-source = "git+https://github.com/softwarecorporation/rotary?rev=caa8acb4ea2c259998444396829c223eb5f2be7f#caa8acb4ea2c259998444396829c223eb5f2be7f"
+source = "git+https://github.com/softwarecorporation/rotary?rev=9fffb5a0abb1719b5002203abd4d7fb30fda94da#9fffb5a0abb1719b5002203abd4d7fb30fda94da"
 dependencies = [
  "async-trait",
  "cancellation-token",

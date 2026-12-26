@@ -139,8 +139,16 @@ without running the shell command twice.
 
 ## Awilix retests cost less but did not improve accuracy
 
-On `awilix-async-container-initialization`, 39 of 45 official attempts failed
-the same case: a child scope needed to initialize independently of its parent.
+On `awilix-async-container-initialization`, 6 of 45 official attempts passed.
+The other 39 passed all 162 existing tests and 23 of 24 new tests. In the
+remaining test, initializing a child scope also started an unrelated singleton
+in the parent. All 45 passed when the parent initialized first.
+
+The task says parent singletons must not be *reinitialized*. The child-first
+test also requires the first initialization to wait for the parent. All 45
+submissions included scope tests. None explicitly checked that the unrelated
+singleton stayed untouched. We kept the official scores.
+
 We selected this issue after grading. Only the frozen candidate row below
 counts toward the comparison. Each row includes five attempts on the same
 fixture, including failures. Cache share is cached input tokens divided by
@@ -280,6 +288,22 @@ now reports the timeout first, preserves output already read and refreshes
 the next listing. In five alternating pairs on each of macOS and Linux ARM64,
 the new build showed both streams and the file every time. The old build did
 neither. These checks used a local provider and contribute no Astra grades.
+
+## Long shell output hid nonzero exits
+
+Three of the ten frozen tk and candidate attempts on OpenLibrary `6e889f4`
+contained four shell results whose 8 KiB previews omitted the exit code.
+The saved output showed three exits of 1 and one of 127. The requests matched
+the previews byte for byte and never asked for those artifacts. All ten
+patches passed. We found six more hidden exits in the separate capped run.
+
+[Rotary](https://github.com/softwarecorporation/rotary/commit/9fffb5a0abb1719b5002203abd4d7fb30fda94da)
+now puts a nonzero exit before the output. tk reads that status before any
+exit codes printed by the command. We alternated the two builds five times
+on each of macOS and Linux ARM64 with a local provider. On each platform
+the revised CLI showed the correct status in 15 of 15 clipped previews,
+compared with 0 of 15 before. Both builds returned the complete redacted
+output on request. These checks measure visibility, not task accuracy.
 
 ## Reproduce the sample
 
