@@ -1,5 +1,6 @@
 """Report only matched five-round panels, with incomplete attempts shown separately."""
 import argparse
+from contextlib import closing
 import fcntl
 import hashlib
 import json
@@ -20,7 +21,7 @@ def nanodollars(n, out, cached, *, long_context):
 
 
 def read(batch):
-    with sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True)) as db:
         for result in sorted((WORK / 'runs').glob(f'{batch}.*/result.json')):
             # The grader holds this lock until it finishes writing result.json.
             with result.with_name('lock').open('rb') as lock:
