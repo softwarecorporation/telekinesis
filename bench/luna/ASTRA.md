@@ -360,16 +360,17 @@ correctly. These replays add no Astra grades.
 
 ## Returning to an empty search exposed a cache mismatch
 
-On `clack-async-autocomplete-options`, the second baseline tk patch passed
-643 existing tests and 80 of 82 new tests. Both failures expected a cache
-hit when the user deleted the last character. The task says empty input must
-always fetch. It also says caching must avoid redundant fetches.
+On `clack-async-autocomplete-options`, baseline tk attempts two and five
+each passed 643 existing tests and 80 of 82 new tests. The same two checks
+expected two fetches and saw three. Both patches skipped cache lookup and
+storage for an empty search. The task says empty input must always fetch.
+It also says caching must avoid redundant fetches.
 
 We replayed the same input sequence in fresh containers: empty, `a`, empty,
-`a`, `an`, `a`. With caching on, the failing patch fetched four times.
+`a`, `an`, `a`. With caching on, baseline attempt two fetched four times.
 The first baseline patch and the second candidate patch each fetched three
-times. Only the failing patch fetched again on the second empty input. With
-caching off, all three fetched six times. The official zero stands.
+times. Only baseline attempt two fetched again on the second empty input.
+With caching off, all three fetched six times. Both official zeros stand.
 
 ## Two workers reported completion without an answer
 
@@ -456,6 +457,31 @@ stopped every write. At $0.025, both builds wrote the file every time.
 With unpriced Astra usage, both builds allowed the write. Only the new
 build warned when we set and queried the limit. These offline checks made
 no paid requests and contributed no grades.
+
+## The frozen clients omitted cache writes from usage reports
+
+Through Clack, 61 of 70 attempts across the two tk builds exited normally.
+The other nine timed out without a usage summary. Across the 61 summaries,
+input, output and cache reads matched all 3,061 provider responses. The
+clients reported zero cache writes, although 3,026 responses reported
+36,217,296 tokens written to cache. The independent meter already charged
+all uncached input at the write rate. No grade or ledger entry changed.
+
+[Rotary](https://github.com/softwarecorporation/rotary/commit/0c37f2bfad32b0f6e1aec7d4ae4d6e0f02b25643)
+and tk now read nested cache counts. OpenAI includes cached tokens in input;
+Anthropic reports them separately. The total counts each token once, and
+the engine uses any configured cache rates instead of also charging those
+tokens at the ordinary input rate. tk still reports raw counts by role.
+
+We replayed five usage records through a local provider in alternating CLI
+pairs on macOS and Linux ARM64. On each platform, the old build matched only
+the record with no writes. The new build matched all five, including 26,929
+cache-write tokens, in both the CLI response and the local usage log.
+
+In an interactive macOS check, the provider returned 100 input tokens
+(73 reads and 24 writes) and 15 output tokens. `/usage` went from 188 tokens
+to 115. `/cost` showed all 24 writes and kept the 73% hit rate. These checks
+used no paid calls and added no grades.
 
 ## Reproduce the sample
 
