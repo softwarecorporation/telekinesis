@@ -264,6 +264,22 @@ all 98 lines every time. The old build never did. A 512-byte query found the
 last line on both builds. These offline checks do not measure Astra accuracy
 or speed and do not count toward the panel.
 
+## A timed-out shell can still change files
+
+All 15 Navidrome diagnostic attempts above passed. Across `navrecovery1`,
+`navprocfs1` and `navsearch1`, respectively, 8, 9 and 8 distinct `bash`
+calls returned only a timeout message. These are tool deadlines inside an
+attempt, separate from the 3,000-second CLI deadline. The logs cannot show
+which commands had already produced output.
+
+In an offline CLI check, a shell created a file and printed to both streams
+before timing out. The previous build lost the output and returned a cached
+directory listing without the file. [Rotary](https://github.com/softwarecorporation/rotary/commit/caa8acb4ea2c259998444396829c223eb5f2be7f)
+now reports the timeout first, preserves output already read and refreshes
+the next listing. In five alternating pairs on each of macOS and Linux ARM64,
+the new build showed both streams and the file every time. The old build did
+neither. These checks used a local provider and contribute no Astra grades.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
