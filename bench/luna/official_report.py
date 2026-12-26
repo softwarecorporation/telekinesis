@@ -1,6 +1,5 @@
 """Report only matched five-round panels, with incomplete attempts shown separately."""
 import argparse
-import ast
 import fcntl
 import hashlib
 import json
@@ -10,7 +9,7 @@ import sqlite3
 from statistics import mean
 
 from official import CLIENTS, WORK
-from official_grade import verified_trial
+from official_grade import required_tests, verified_trial
 from panel import DEEP, PRO
 from run import ROOT
 
@@ -65,12 +64,7 @@ def read(batch):
             if row['suite'] == 'pro' and not row['passed']:
                 tests = json.loads((job.parent / 'verifier/output.json').read_text())['tests']
                 try:
-                    config = json.loads((Path(verified['task_id']['path']) / 'tests/config.json').read_text())
-                    required = set()
-                    for key in ('fail_to_pass', 'pass_to_pass'):
-                        names = config[key]
-                        # Pro fixtures contain both lists and serialized lists of strings.
-                        required.update(ast.literal_eval(names) if isinstance(names, str) else names)
+                    required = required_tests(verified, 'pro')
                     unobserved = required.difference(t['name'] for t in tests)
                 except (OSError, KeyError, SyntaxError, ValueError, TypeError):
                     print(f'Review {trial}: required test coverage unknown (Pro zero)')

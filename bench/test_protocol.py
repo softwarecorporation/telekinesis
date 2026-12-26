@@ -244,6 +244,56 @@ class ProtocolTests(unittest.TestCase):
 
 
 class AstraReportTests(unittest.TestCase):
+    def test_pro_pass_requires_matching_reward_and_all_required_tests(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            from official_grade import verified_trial
+
+        def save(path, **fields):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(fields))
+
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            root = run / "grade/trial"
+            verifier = root / "verifier"
+            source = run / "reference/task/agent/model.patch"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            save(root / "agent/replay.json", task="task", patch=None)
+            save(run / "tests/config.json", fail_to_pass="['new']", pass_to_pass=["existing"])
+            save(
+                run / "grade/result.json",
+                finished_at="done",
+                n_total_trials=1,
+                stats=dict(n_completed_trials=1, n_errored_trials=0),
+            )
+            save(
+                root / "result.json",
+                finished_at="done",
+                exception_info=None,
+                task_name="task",
+                task_id=dict(path=folder),
+                verifier_result=dict(rewards=dict(reward=1)),
+            )
+            new = dict(name="new", status="PASSED")
+            existing = dict(name="existing", status="PASSED")
+            optional = dict(name="optional", status="FAILED")
+            save(verifier / "output.json", tests=[new, existing, optional])
+            (verifier / "reward.txt").write_text("1")
+            (verifier / "test-stdout.txt").write_text("RESULT: PASSED\n")
+            verified_trial(run, "pro", "task", b"")
+
+            for reward, tests in (
+                (0, [new, existing]),
+                (1, [new]),
+                (1, [new | {"status": "FAILED"}, existing]),
+            ):
+                with self.subTest(reward=reward, tests=tests):
+                    (verifier / "reward.txt").write_text(str(reward))
+                    save(verifier / "output.json", tests=tests)
+                    with self.assertRaises(RuntimeError):
+                        verified_trial(run, "pro", "task", b"")
+
     def test_report_skips_only_active_writes(self):
         with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
             import official_report

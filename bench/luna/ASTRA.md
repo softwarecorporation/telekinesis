@@ -36,6 +36,11 @@ nonzero CLI exits. An infrastructure error is not a zero. Inspect failed jobs
 and replay the saved patch without regenerating it. Never substitute additional
 attempts for a failed solution. Do not combine different binaries in one batch.
 
+The report rejects a grade if the trial reward differs from the verifier's
+reward file. A pass also requires a passing result for every test in the
+task's fail-to-pass and pass-to-pass lists. Pro can report failures outside
+those lists without changing the score.
+
 For a Pro zero, the private report flags required tests that never appeared in
 the verifier output. A failing test counts as observed. Check the runner logs
 before attributing missing tests to the patch: both a broken build and an

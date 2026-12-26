@@ -1,5 +1,6 @@
 """Grade a captured git diff locally with the suite's official Docker verifier."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,21 @@ import tomllib
 
 def replay_source(run, suite, task_name):
     return run / 'model.patch' if suite == 'deep' else run / 'reference' / task_name / 'agent/model.patch'
+
+
+def required_tests(trial, suite):
+    config = json.loads((Path(trial['task_id']['path']) / 'tests/config.json').read_text())
+    if suite == 'deep':
+        if not any(name.strip() for name in config['f2p_node_ids']):
+            raise RuntimeError('DeepSWE requires at least one fail-to-pass test')
+        return {f'[{bucket}] {name.strip()}' for bucket in ('f2p', 'p2p')
+                for name in config[bucket + '_node_ids'] if name.strip()}
+    required = set()
+    for key in ('fail_to_pass', 'pass_to_pass'):
+        # Pro fixtures contain both lists and serialized lists of strings.
+        names = config[key]
+        required.update(ast.literal_eval(names) if isinstance(names, str) else names)
+    return required
 
 
 def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
@@ -68,22 +84,36 @@ def verified_trial(run: Path, suite: str, task_name: str, patch: bytes) -> dict:
         raise RuntimeError(f'Invalid reward {reward!r}: {trial_path}')
 
     root = trial_path.parent
-    output = (root / 'verifier/test-stdout.txt').read_text(errors='replace')
+    verifier = root / 'verifier'
+    output = (verifier / 'test-stdout.txt').read_text(errors='replace')
     if suite == 'deep':
+        raw = json.loads((verifier / 'reward.json').read_text())['reward']
         collected = root / 'artifacts/model.patch'
         marker = 'model.patch applied' if patch else 'no model.patch submitted'
         if rewards.get('apply_failed') and reward == 0:
             marker = 'model.patch failed to apply'
         if marker not in output or collected.read_bytes() != patch:
             raise RuntimeError(f'DeepSWE patch not reproduced: {root}')
+        if reward:
+            tests = json.loads((verifier / 'ctrf.json').read_text())['results']['tests']
     else:
+        raw = float((verifier / 'reward.txt').read_text())
         replay = json.loads((root / 'agent/replay.json').read_text())
         expected = str(source) if patch else None
         if (replay['task'] != task_name or replay['patch'] != expected
                 or (expected and replay['apply_rc'] != 0)):
             raise RuntimeError(f'Pro patch replay failed: {root}')
         marker = 'RESULT: PASSED' if reward else 'RESULT: FAILED'
-        tests = json.loads((root / 'verifier/output.json').read_text())['tests']
+        tests = json.loads((verifier / 'output.json').read_text())['tests']
         if marker not in output.splitlines() or not tests:
             raise RuntimeError(f'Pro verifier did not complete: {root}')
+    if type(raw) not in (int, float) or raw != reward:
+        raise RuntimeError(f'Raw reward differs from trial: {root}')
+    if reward:
+        required = required_tests(trial, suite)
+        status = 'passed' if suite == 'deep' else 'PASSED'
+        passed = {t['name'] for t in tests if t['status'] == status}
+        # DeepSWE emits one row per required test. Pro also reports unrelated tests.
+        if not required or not required <= passed or (suite == 'deep' and len(tests) != len(required)):
+            raise RuntimeError(f'Pass without all required tests: {root}')
     return trial
