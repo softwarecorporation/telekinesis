@@ -367,6 +367,33 @@ lead wrote an unrelated file to invalidate the cache. Results per platform:
 The final tool call wrote its file even when the worker reported failure.
 Inspect changes before retrying. These offline checks add no Astra grades.
 
+## Workers missed their response countdowns
+
+Of those 86 workers, 22 reached response 16. None of their 110 requests on
+responses 16–25 included the countdown that tk enabled for the lead. Only the
+two workers with empty results reached response 25.
+
+[Rotary now passes the feedback setting to each worker](https://github.com/softwarecorporation/rotary/commit/cbad4ac54fb0d8a8c65be6c5d79cd6e21317c172).
+Each worker counts down its own limit and keeps its own verification history.
+In five alternating CLI pairs on each of macOS and Linux ARM64, the revised
+build showed all 50 expected warnings per platform. The previous build showed
+none. With `TK_FEEDBACK=0`, neither build showed warnings.
+
+For the two workers that reached response 25, we replayed the last two
+requests five times each with Astra medium. Only the countdown changed.
+The original request went first in 10 of 20 pairs. A final answer means
+nonempty text without a tool call.
+
+| Worker response | Final answers without countdown | Final answers with countdown |
+|---|---:|---:|
+| 24 of 25 | 0/10 | 4/10 |
+| 25 of 25 | 0/10 | 10/10 |
+
+All four early answers came from the Awilix context. Each replay started
+from the saved history, so response 24 did not feed into response 25. We
+ran no suggested commands and did not score answer quality. This diagnostic
+(`workerdeadline1`, $1.195 estimated) adds no grades to the comparison.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
