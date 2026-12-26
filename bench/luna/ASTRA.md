@@ -307,6 +307,25 @@ lost the prefix every time and the updated build preserved it every time.
 These offline checks measure request order only. They do not establish a cost
 or latency saving, and they do not count toward the panel.
 
+## Unchanged verification summaries also broke the prefix
+
+The first two separate Scriggo retests each made 50 lead requests. In 11 of
+the 98 consecutive pairs, tk moved an unchanged, already stale verification
+summary past a shell result. Moving just that summary back restored the exact
+previous input prefix. Neither retest includes the fix below.
+
+[Rotary now keeps an unchanged summary in place](https://github.com/softwarecorporation/rotary/commit/6981fb689963614ffc4c3b82031f1688950e9876).
+We ran five alternating CLI pairs on macOS and Linux ARM64 for each of two
+ways to edit a file: the write tool and a shell command. With feedback on,
+the previous build preserved the prefix on 0 of 60 unchanged transitions
+and the revised build on 60 of 60. Both marked the check stale after the edit
+and put a new check after its own result, even when the counts matched.
+
+With feedback off, both builds preserved all 60 prefixes. With the response
+countdown active, both changed all 60 because the remaining count changed.
+These checks used a local provider. They measure request order, not Astra
+cache hits, cost or speed.
+
 ## Clipped shell output now identifies the first incomplete line
 
 In 28 of 40 diagnostic attempts, tk clipped at least one shell result. Of 144
