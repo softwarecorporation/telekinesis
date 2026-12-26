@@ -147,11 +147,13 @@ def report(rows, fixed=True, clients=CLIENTS):
             raise ValueError('Reconciled panel2 requires exactly one interruption per missing measurement')
         for trial in missing:
             print(f'Interrupted, excluded from grades and means: {trial}')
+    matched = []
     for suite in ('deep', 'pro'):
         tasks = expected[suite] if fixed else [t for s,t in fixtures if s == suite]
         if not tasks:
             continue
         complete = [t for t in tasks if all((suite,t,c,i) in seen for c in clients for i in range(1,6))]
+        matched.extend((suite, t, i) for t in complete for i in range(1, 6))
         graded = sum(s == suite for s, *_ in seen)
         total = len(tasks) * len(clients) * 5
         print(f'\n{suite}: {graded}/{total} graded, {len(complete)}/{len(tasks)} tasks matched' +
@@ -187,6 +189,23 @@ def report(rows, fixed=True, clients=CLIENTS):
         if empty_notes:
             kind = 'committed' if suite == 'deep' else 'working-tree'
             print(f'\nEmpty {kind} diffs (of which passed): ' + ', '.join(empty_notes))
+
+    if not fixed or not matched:
+        return
+    shared = [(s, t, i) for s, t, i in matched if all(
+        (r := seen[s, t, c, i])['passed'] and r['exit'] == 0 and r['wall_s'] <= r['timeout_s'] for c in clients)]
+    planned = sum(map(len, expected.values())) * len(clients) * 5
+    print(f"\nCombined: {sum(r['passed'] for r in seen.values())}/{len(seen)} passed, {len(seen)}/{planned} graded.")
+    print(f'{len(shared)}/{len(matched)} shared successful task/round pairs (all clients passed on time with exit 0).\n')
+    print('| Client | Matched passes | Mean accuracy | Mean wall s | Shared mean wall s | Mean peak MiB | Mean est. USD |')
+    print('|---|---:|---:|---:|---:|---:|---:|')
+    for client in clients:
+        panel = [seen[s, t, client, i] for s, t, i in matched]
+        times = [seen[s, t, client, i]['wall_s'] for s, t, i in shared]
+        shared_mean = f'{mean(times):.2f}' if times else 'n/a'
+        passes = sum(r['passed'] for r in panel)
+        print(f"| {client} | {passes}/{len(panel)} | {passes/len(panel):.2%} | {mean(r['wall_s'] for r in panel):.2f} | "
+              f"{shared_mean} | {mean(r['peak_bytes'] for r in panel)/2**20:.2f} | {mean(r['estimated_usd'] for r in panel):.3f} |")
 
 
 if __name__ == '__main__':

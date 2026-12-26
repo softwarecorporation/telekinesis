@@ -390,6 +390,15 @@ class AstraReportTests(unittest.TestCase):
         rows.remove(missing)
         notice = {"interrupted": f"panel2.pro.{report.PRO[0]}.pi.2"}
         first.update(passed=False, wall_s=900)
+        for row in rows:
+            if row["task"] == report.DEEP[0] and row["client"] == "tk":
+                row["wall_s"] = 10 * row["repeat"]
+        peer = [r for r in rows if r["task"] == report.DEEP[0] and r["client"] == "pi"]
+        peer[0].update(passed=False)
+        peer[1].update(exit=1)
+        peer[2].update(exit=124, wall_s=10800)
+        peer[3].update(wall_s=10801)
+        peer[4].update(wall_s=10800)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "reconciled.jsonl"
             for case, records in (
@@ -411,6 +420,8 @@ class AstraReportTests(unittest.TestCase):
                     self.assertIn(notice["interrupted"], output)
                     self.assertIn("pro: 539/540 graded, 11/12 tasks matched", output)
                     self.assertIn("| pi | 59 | 58 | 0 (0) | 100.00% (100.00%–100.00%) | 54.50 |", output)
+                    self.assertIn("111/115 shared successful task/round pairs", output)
+                    self.assertIn("| tk | 115/115 | 100.00% | 53.43 | 54.46 |", output)
 
     def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):
         script = Path(__file__).parent / "luna/official_report.py"

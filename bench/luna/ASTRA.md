@@ -68,10 +68,18 @@ For example, OpenCode logged `ECONNRESET` and exited 1 after 440.49 seconds
 on its fifth Navidrome `27875ba` attempt. Harbor passed both required tests.
 The logs do not show whether the client received the final model response.
 
-The panel report computes means only on tasks with all 45 results.
-It averages the five round accuracies and
-shows their range. Arithmetic means for time, memory and estimated cost include
-unsuccessful attempts. Wall time spans CLI invocation through exit, including
+The panel report counts every grade, but computes means only on tasks with
+all 45 results. Each suite shows the mean and range of five round accuracies.
+The combined table gives each matched task equal weight, even when the suites
+have different numbers of matched tasks. Mean time, peak memory and estimated
+cost include failures and timeouts.
+
+The **shared mean wall time** answers a narrower question: how long did each
+client take when all nine succeeded? It includes a matched task and round only
+if every client passed, exited with code 0 and finished within the deadline.
+The report gives the number of qualifying pairs and shows `n/a` if none qualify.
+
+Wall time spans CLI invocation through exit, including
 tools and inference but excluding setup and grading. Peak MiB is the generation
 container's cgroup `memory.peak`, including children and page cache, not CLI RSS.
 ARM64 clients run in amd64 task images on an ARM64 Docker host. The panel stages
