@@ -147,6 +147,24 @@ Both timed-out commands logged a process inspection timeout after retrying.
 The logs do not show whether the fallback ran. These results cannot establish
 what caused the frozen builds to stall or how much time the change saved.
 
+## Search guidance avoided missing-command errors in five Navidrome retests
+
+[tk](https://github.com/softwarecorporation/telekinesis/commit/2451e49e2375d35e0389db5570ef477c849b8a32)
+stopped recommending `rg` unconditionally. [Rotary](https://github.com/softwarecorporation/rotary/commit/79f8de0dc3cab2f4b2384ddfddba6b525e1f00a1)
+now recommends built-in search tools when the agent does not know whether
+`rg` is installed. We counted attempts with `rg: command not found` in tool
+output. Checking availability alone does not count as a failed search.
+
+| Diagnostic | Passed | Missing `rg` error | Mean requests | Mean wall s (range) | Mean peak MiB | Mean est. USD |
+|---|---:|---:|---:|---:|---:|---:|
+| Linux fallback (`navprocfs1`, same five runs as above) | 5/5 | 5/5 | 15.4 | 596.34 (435.99–739.32) | 1007.52 | 0.278 |
+| Revised search guidance (`navsearch1`) | 5/5 | 0/5 | 18.4 | 625.20 (512.09–740.47) | 1012.71 | 0.301 |
+
+Harbor passed both tests on all ten patches. No run timed out or spawned a
+worker, so these retests do not measure delegated search. Mean cost and wall
+time were higher with the revised guidance. The batches ran separately on
+one issue under varying host load. Neither counts toward the matched panel.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
