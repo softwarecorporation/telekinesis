@@ -109,6 +109,7 @@ def report(rows, fixed=True, clients=CLIENTS):
                 or (fixed and task not in expected[suite]) or r['scripts'] != scripts
                 or type(i) is not int or not 1 <= i <= 5 or type(r['passed']) is not bool
                 or type(r['exit']) is not int or type(r['peak_bytes']) is not int or r['peak_bytes'] <= 0
+                or ('patch_bytes' in r and (type(r['patch_bytes']) is not int or r['patch_bytes'] < 0))
                 or any(type(r[k]) not in (int, float) or not math.isfinite(r[k]) or r[k] <= 0
                        for k in ('wall_s', 'timeout_s'))
                 or r['model'] != 'gpt-6.3-astra' or r['effort'] != 'medium'
@@ -130,8 +131,12 @@ def report(rows, fixed=True, clients=CLIENTS):
         print('| Client | Graded (all) | Passes (all) | Timeouts (of which passed) | Matched mean accuracy (round range) | Mean wall s | Mean peak MiB | Mean est. USD |')
         print('|---|---:|---:|---:|---:|---:|---:|---:|')
         exit_notes = []
+        empty_notes = []
         for client in clients:
             all_rows = [r for (s,t,c,i),r in seen.items() if s == suite and c == client]
+            empty = [r for r in all_rows if r.get('patch_bytes') == 0]
+            if empty:
+                empty_notes.append(f"{client} {len(empty)} ({sum(r['passed'] for r in empty)})")
             timeouts, other = [], []
             for r in all_rows:
                 if r['exit'] in (124, 137) and r['wall_s'] >= r['timeout_s']:
@@ -151,6 +156,9 @@ def report(rows, fixed=True, clients=CLIENTS):
                 print('— | — | — | — |')
         if exit_notes:
             print('\nOther nonzero CLI exits (of which passed): ' + ', '.join(exit_notes))
+        if empty_notes:
+            kind = 'committed' if suite == 'deep' else 'working-tree'
+            print(f'\nEmpty {kind} diffs (of which passed): ' + ', '.join(empty_notes))
 
 
 if __name__ == '__main__':

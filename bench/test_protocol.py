@@ -358,6 +358,7 @@ class AstraReportTests(unittest.TestCase):
             prompt="prompt",
             scripts={},
             task_checksum="check",
+            patch_bytes=743,
             passed=True,
             exit=0,
             wall_s=54.5,
@@ -370,7 +371,7 @@ class AstraReportTests(unittest.TestCase):
             output=2800,
             estimated_usd=0.92,
         )
-        candidate = dict(baseline, client="candidate", binary="b" * 64)
+        candidate = dict(baseline, client="candidate", binary="b" * 64, patch_bytes=0, passed=False)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "measurements.jsonl"
             for changes in (
@@ -378,6 +379,7 @@ class AstraReportTests(unittest.TestCase):
                 {"binary": baseline["binary"]},
                 {"estimated_usd": 920000},
                 {"wall_s": -1},
+                {"patch_bytes": -1},
                 {"attempted": 3},
             ):
                 with self.subTest(changes=changes):
@@ -395,6 +397,7 @@ class AstraReportTests(unittest.TestCase):
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertIn("2/540 graded, 0/12 tasks matched", result.stdout)
+                        self.assertIn("Empty committed diffs (of which passed): candidate 1 (0)", result.stdout)
 
 
 if __name__ == "__main__":
