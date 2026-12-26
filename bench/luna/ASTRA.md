@@ -325,6 +325,48 @@ each of macOS and Linux ARM64. On each platform, the old build marked all
 the prior failure each time. Both builds compared explicit Rust test counts
 correctly. These replays add no Astra grades.
 
+## Returning to an empty search exposed a cache mismatch
+
+On `clack-async-autocomplete-options`, the second baseline tk patch passed
+643 existing tests and 80 of 82 new tests. Both failures expected a cache
+hit when the user deleted the last character. The task says empty input must
+always fetch. It also says caching must avoid redundant fetches.
+
+We replayed the same input sequence in fresh containers: empty, `a`, empty,
+`a`, `an`, `a`. With caching on, the failing patch fetched four times.
+The first baseline patch and the second candidate patch each fetched three
+times. Only the failing patch fetched again on the second empty input. With
+caching off, all three fetched six times. The official zero stands.
+
+## Two workers reported completion without an answer
+
+The first 64 graded baseline and candidate tk attempts launched 86 workers.
+The leads saw 84 completed results. Two had empty output: the fifth candidate
+attempt on Awilix and the second baseline attempt on Clack. Both workers used
+their last step, response 25, to request a shell command. The records do not
+establish whether the commands ran or whether either worker affected the grade.
+
+[Rotary now requires a final answer](https://github.com/softwarecorporation/rotary/commit/faf650e07b02a08edcea0e39d8b9231d4c7c6fca).
+An offline replay exposed a second problem. A lead that polled while a worker
+was running could keep reading the same cached status after the worker finished.
+[Each poll now checks the worker](https://github.com/softwarecorporation/rotary/commit/ff22dda893ee68f8bb0c15f3e2582db1e897472d).
+We found no confirmed stale polls in those 64 attempts.
+
+We alternated three builds over five rounds on each of macOS and Linux ARM64.
+In each round a local provider held the worker's last response until the lead
+observed it running. The worker then sent a tool call, a tool call with text,
+whitespace, or a final answer. After four unsuccessful follow-up polls, the
+lead wrote an unrelated file to invalidate the cache. Results per platform:
+
+| Build | Unfinished workers marked complete | Final answers accepted | Results visible without a lead write |
+|---|---:|---:|---:|
+| Before both fixes | 15/15 | 5/5 | 0/20 |
+| Final answer check only | 0/15 | 5/5 | 0/20 |
+| Both fixes | 0/15 | 5/5 | 20/20 |
+
+The final tool call wrote its file even when the worker reported failure.
+Inspect changes before retrying. These offline checks add no Astra grades.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
