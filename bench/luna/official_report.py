@@ -66,18 +66,27 @@ def read(batch, *, include_interruptions=False):
                     if accepted is None or p.parents[2].name == accepted)
             job, = (p for p, j in jobs if j['finished_at'] and j['exception_info'] is None)
             verified = verified_trial(job.parents[2], row['suite'], row['task'], patch)
-            if verified['verifier_result']['rewards']['reward'] != row['passed']:
+            rewards = verified['verifier_result']['rewards']
+            if rewards['reward'] != row['passed']:
                 raise ValueError(f'verifier mismatch: {trial}')
-            if row['suite'] == 'pro' and not row['passed']:
-                tests = json.loads((job.parent / 'verifier/output.json').read_text())['tests']
+            if not row['passed'] and not rewards.get('apply_failed'):
+                suite = row['suite']
+                label = 'DeepSWE' if suite == 'deep' else 'Pro'
+                verifier = job.parent / 'verifier'
                 try:
-                    required = required_tests(verified, 'pro')
+                    required = required_tests(verified, suite)
+                    if suite == 'deep':
+                        tests = json.loads((verifier / 'ctrf.json').read_text())['results']['tests']
+                        # DeepSWE synthesizes a failed row when the test produced no result.
+                        tests = (t for t in tests if not (t.get('message') or '').startswith('missing from report'))
+                    else:
+                        tests = json.loads((verifier / 'output.json').read_text())['tests']
                     unobserved = required.difference(t['name'] for t in tests)
-                except (OSError, KeyError, SyntaxError, ValueError, TypeError):
-                    print(f'Review {trial}: required test coverage unknown (Pro zero)')
+                except (OSError, KeyError, SyntaxError, ValueError, TypeError, RuntimeError):
+                    print(f'Review {trial}: required test coverage unknown ({label} zero)')
                 else:
                     if unobserved:
-                        print(f'Review {trial}: {len(unobserved)} of {len(required)} required tests unobserved (Pro zero)')
+                        print(f'Review {trial}: {len(unobserved)} of {len(required)} required tests unobserved ({label} zero)')
             yield dict(row, task_checksum=verified['task_checksum'], estimated_usd=cost / 1e6)
 
 

@@ -48,11 +48,16 @@ reward file. A pass also requires a passing result for every test in the
 task's fail-to-pass and pass-to-pass lists. Pro can report failures outside
 those lists without changing the score.
 
-For a Pro zero, the private report flags required tests that never appeared in
-the verifier output. A failing test counts as observed. Check the runner logs
-before attributing missing tests to the patch: both a broken build and an
-interrupted verifier can stop the suite early. The flag alone changes neither
-the official reward nor the denominator.
+For a zero in either suite, the private report flags required tests with no
+observed result. DeepSWE marks them as failed with `missing from report`.
+An assertion failure counts as observed. A patch that failed to apply never
+reached the tests, so the report skips this check for that case.
+
+Check the raw events before attributing missing results to the patch. If a
+test process dies before its first test without a build or assertion error,
+replay the saved patch once and the unchanged base once in fresh verifiers.
+Keep both diagnostics separate for every client. A different replay result
+shows instability. It does not identify the cause or replace the original grade.
 
 `official_report.py` counts timeouts across all graded attempts when the CLI
 exits with status 124 or 137 at or after the task deadline. For example,
@@ -74,6 +79,18 @@ one issue at a time, with up to two DeepSWE or three Pro attempts in flight,
 including grading. Early runs sometimes left slots idle behind a slow attempt.
 The scheduler now starts the next seeded attempt when any slot opens. Concurrent
 jobs, emulation, provider caching and host load affect timing.
+
+## One Scriggo package crashed before its tests ran
+
+In round two, Pikachu's Scriggo patch passed all 48 new tests and 871 of
+1,049 existing tests. The `cmd/scriggo` process received `SIGSEGV` during
+initialization. It started none of its 178 tests. DeepSWE filled in 178
+missing results and returned zero. That zero stays in the comparison.
+
+In one separate replay, the same patch passed all 1,097 tests. The unchanged
+base passed all 1,049 existing tests and failed all 48 new ones. Both used
+the same task checksum and cached image, without model calls. Neither replay
+explains the crash or contributes a grade.
 
 ## One Element Web attempt lost its CLI measurements
 
