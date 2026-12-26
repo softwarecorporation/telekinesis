@@ -48,8 +48,11 @@ shows their range. Arithmetic means for time, memory and estimated cost include
 unsuccessful attempts. Wall time spans CLI invocation through exit, including
 tools and inference but excluding setup and grading. Peak MiB is the generation
 container's cgroup `memory.peak`, including children and page cache, not CLI RSS.
-ARM64 clients run in amd64 task images on an ARM64 Docker host. Concurrent jobs,
-emulation, provider caching and host load affect timing.
+ARM64 clients run in amd64 task images on an ARM64 Docker host. The panel stages
+one issue at a time, with up to two DeepSWE or three Pro attempts in flight,
+including grading. Early runs sometimes left slots idle behind a slow attempt.
+The scheduler now starts the next seeded attempt when any slot opens. Concurrent
+jobs, emulation, provider caching and host load affect timing.
 
 ## The earlier capped run is a separate control
 
@@ -188,16 +191,31 @@ PYTHONPATH=bench/luna python3 -B -c 'import deep, panel; deep.CACHE.mkdir(parent
 python3 -B bench/luna/panel.py "$work/pro"
 ```
 
-The last command lists fixtures without inference. **Live Astra runs have no
-spending ceiling.** Review rates in `meter.py` before enabling paid calls.
-The ledger estimates an upper cost by pricing all uncached input as cache writes.
-It holds $22 per pending or unknown request. Neither figure is a provider bill.
+The last command lists fixtures without inference. **A new ledger has no
+spending ceiling.** The campaign ledger uses a SQLite trigger to reject any
+reservation that would bring the cumulative estimate to $10,000 or more,
+including earlier controls, diagnostics and unresolved requests. Set a limit
+appropriate to your budget before enabling paid calls. For the campaign limit:
+
+```sh
+sqlite3 "$TK_BENCH_ROOT/usage.db" <<'SQL'
+CREATE TRIGGER panel2_cumulative_ceiling BEFORE INSERT ON calls
+WHEN NEW.charge IS NULL OR NEW.charge < 0 OR
+     (SELECT coalesce(sum(charge),0) FROM calls) + NEW.charge >= 10000000000
+BEGIN SELECT RAISE(ABORT, 'Cumulative benchmark authorization exhausted'); END;
+SQL
+```
+
+Review rates in `meter.py`. The ledger prices all uncached input as cache writes
+and reserves $22 per pending or unknown Astra request. This is an upper estimate,
+not a provider bill.
 Set `TK_BENCH_OPENAI_API_KEY` through a secret manager on the host only. Run
 `python3 -B bench/luna/panel.py "$work/pro" --live` to start. Keep `.amp/in/`
 private. It contains model traffic and patches. Do not run two copies.
 
-Run `python3 -B bench/luna/official_report.py panel2` to check the ledger and
-patch hashes and print coverage. Adding `--export measurements.jsonl` requires
+Run `python3 -B bench/luna/official_report.py panel2` to check each reported
+grade against the manifest, generation record, ledger, replayed patch and
+verifier output. Adding `--export measurements.jsonl` requires
 all 1,080 measurements from `panel2`. Without credentials
 or the live environment, `python3 -B bench/luna/official_report.py --results measurements.jsonl`
 recomputes the tables from that file.

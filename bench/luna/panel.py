@@ -1,14 +1,16 @@
 """Fixed holdout, excluding the two calibration tasks. Stage one image at a time."""
 import argparse
+import concurrent.futures as futures
 import fcntl
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess as sp
 import sys
 import tomllib
 
-from official import WORK, HERE, ROOT, ASTRA, check_exclusion
+from official import ASTRA, CLIENTS, ROOT, WORK, check_exclusion, digest, trial
 
 DEEP = '''aiomonitor-task-snapshots-diff sql-formatter-bigquery-pipe-formatting
 awilix-async-container-initialization clack-async-autocomplete-options
@@ -52,7 +54,10 @@ if __name__ == '__main__':
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for task in tasks:
             suite = 'pro' if task.name.startswith('instance_') else 'deep'
-            if len(list((WORK / 'runs').glob(f'panel2.{suite}.{task.name}.*.*/result.json'))) == 45:
+            jobs = [(c, i) for i in range(1, 6)
+                    for c in random.Random(20261225 + i).sample(CLIENTS, len(CLIENTS))
+                    if not (WORK / 'runs' / f'panel2.{suite}.{task.name}.{c}.{i}/result.json').is_file()]
+            if not jobs:
                 continue
             image = tomllib.loads((task / 'task.toml').read_text())['environment']['docker_image']
             if not image.startswith(('ghcr.io/scaleapi/swe-bench_pro-v2:', 'public.ecr.aws/d3j8x8q7/swe-bench-202605:')):
@@ -62,7 +67,19 @@ if __name__ == '__main__':
                 if shutil.disk_usage(WORK).free < 14 * 2**30:
                     raise RuntimeError('insufficient space for another task image')
                 sp.run(['docker','pull','--platform=linux/amd64',image], check=True)
-            sp.run([sys.executable, '-B', HERE / 'official.py', 'panel2', task, '--workers',
-                    '3' if suite == 'pro' else '2', '--live'], check=True)
+            digest.cache_clear()
+            options = argparse.Namespace(batch='panel2', task=task, grade_only=False, generate_only=False)
+            workers = 3 if suite == 'pro' else 2
+            # Ordered map can idle every other slot behind a single three-hour timeout.
+            with futures.ThreadPoolExecutor(workers) as pool:
+                pending = set()
+                for client, repeat in jobs:
+                    if len(pending) == workers:
+                        done, pending = futures.wait(pending, return_when=futures.FIRST_COMPLETED)
+                        for finished in done:
+                            finished.result()
+                    pending.add(pool.submit(trial, options, client, repeat))
+                for finished in pending:
+                    finished.result()
             if not cached:
                 sp.run(['docker','image','rm',image], check=True)
