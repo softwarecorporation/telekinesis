@@ -330,6 +330,10 @@ class AstraReportTests(unittest.TestCase):
             with patch.multiple(official_report, ROOT=root, WORK=root), redirect_stdout(io.StringIO()) as log:
                 self.assertEqual(list(official_report.read("panel2")), [])
                 self.assertIn(trial.name, log.getvalue())
+                self.assertEqual(
+                    list(official_report.read("panel2", include_interruptions=True)),
+                    [{"interrupted": trial.name}],
+                )
                 for name in ("generation.json", "result.json"):
                     (trial / name).touch()
                     with self.subTest(name=name), self.assertRaisesRegex(ValueError, "interruption"):
@@ -343,9 +347,8 @@ class AstraReportTests(unittest.TestCase):
                 with self.subTest("wrong round"), self.assertRaises(ValueError):
                     list(official_report.read("panel2"))
 
-    def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):
-        script = Path(__file__).parent / "luna/official_report.py"
-        baseline = dict(
+    def measurement(self):
+        return dict(
             suite="deep",
             task="aiomonitor-task-snapshots-diff",
             repeat=1,
@@ -371,6 +374,47 @@ class AstraReportTests(unittest.TestCase):
             output=2800,
             estimated_usd=0.92,
         )
+
+    def test_reconciled_report_requires_every_slot_but_scores_only_measurements(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            import official_report as report
+
+        rows = [
+            dict(self.measurement(), suite=suite, task=task, client=client, repeat=i, binary=client)
+            for suite, tasks in (("deep", report.DEEP), ("pro", report.PRO))
+            for task in tasks
+            for client in report.CLIENTS
+            for i in range(1, 6)
+        ]
+        first, missing, *_ = [r for r in rows if r["task"] == report.PRO[0] and r["client"] == "pi"]
+        rows.remove(missing)
+        notice = {"interrupted": f"panel2.pro.{report.PRO[0]}.pi.2"}
+        first.update(passed=False, wall_s=900)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "reconciled.jsonl"
+            for case, records in (
+                ("accounted", [notice, *rows]),
+                ("unrecorded", [notice, *rows[1:]]),
+                ("duplicate", [notice, notice, *rows[1:]]),
+                ("overlap", [notice, missing, *rows[1:]]),
+                ("scored interruption", [notice | {"passed": True}, *rows]),
+            ):
+                path.write_text("\n".join(map(json.dumps, records)))
+                with self.subTest(case=case), redirect_stdout(io.StringIO()) as log:
+                    if case != "accounted":
+                        with self.assertRaises(ValueError):
+                            report.report(report.read_results(path))
+                        self.assertEqual(log.getvalue(), "")
+                        continue
+                    report.report(report.read_results(path))
+                    output = log.getvalue()
+                    self.assertIn(notice["interrupted"], output)
+                    self.assertIn("pro: 539/540 graded, 11/12 tasks matched", output)
+                    self.assertIn("| pi | 59 | 58 | 0 (0) | 100.00% (100.00%–100.00%) | 54.50 |", output)
+
+    def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):
+        script = Path(__file__).parent / "luna/official_report.py"
+        baseline = self.measurement()
         candidate = dict(baseline, client="candidate", binary="b" * 64, patch_bytes=0, passed=False)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "measurements.jsonl"

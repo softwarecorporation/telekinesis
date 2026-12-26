@@ -729,11 +729,18 @@ Run `python3 -B bench/luna/official_report.py panel2` to check each reported
 grade against the manifest, generation record, ledger, replayed patch and
 verifier output. The report skips results while the grader holds their trial
 lock. Once the grader releases the lock, an incomplete result fails validation.
-Adding `--export measurements.jsonl` requires
-all 1,080 measurements from `panel2`. Without credentials
-or the live environment, `python3 -B bench/luna/official_report.py --results measurements.jsonl`
-recomputes the tables from that file. It rejects duplicate binaries under
-different client names, inconsistent request counts, invalid timing and
-memory measurements, and costs outside the range allowed by the token totals.
+
+Use `--export measurements.jsonl` only with all 1,080 measurements. After a
+documented interruption, `--export-reconciled measurements.jsonl` requires a
+verified measurement or a manifest-bound interruption for every slot. For
+each interruption, it writes only the trial name under `interrupted`. The
+report lists that name separately and excludes the issue from matched means.
+
+Run `python3 -B bench/luna/official_report.py --results measurements.jsonl`
+to recompute either export offline. For files with interruptions, the report
+checks that each missing slot has exactly one notice and no grade. It rejects
+duplicate binaries under different client names, inconsistent request counts,
+invalid time or memory measurements, and costs outside the range allowed by
+the token totals.
 Only the private ledger has the per-request counts needed to check the exact
 rate tier and rounding for every charge.

@@ -20,11 +20,14 @@ def nanodollars(n, out, cached, *, long_context):
     return (n - cached) * write + cached * read_rate + out * generated
 
 
-def read(batch):
+def read(batch, *, include_interruptions=False):
     with closing(sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True)) as db:
         for marker in sorted((WORK / 'runs').glob(f'{batch}.*/interrupted')):
             if interrupted(marker.parent):
-                print(f'Interrupted, excluded from grades and means: {marker.parent.name}')
+                if include_interruptions:
+                    yield {'interrupted': marker.parent.name}
+                else:
+                    print(f'Interrupted, excluded from grades and means: {marker.parent.name}')
         for result in sorted((WORK / 'runs').glob(f'{batch}.*/result.json')):
             # The grader holds this lock until it finishes writing result.json.
             with result.with_name('lock').open('rb') as lock:
@@ -81,6 +84,9 @@ def read(batch):
 def read_results(path):
     for line_no, line in enumerate(path.read_text().splitlines(), 1):
         row = json.loads(line)
+        if 'interrupted' in row:
+            yield row
+            continue
         n, out, cached, calls = (row[k] for k in ('input', 'output', 'cached', 'calls'))
         if (any(type(x) is not int or x < 0 for x in (n, out, cached, calls, row['attempted']))
                 or cached > n or not calls or calls != row['attempted']):
@@ -98,8 +104,14 @@ def read_results(path):
 def report(rows, fixed=True, clients=CLIENTS):
     seen, binaries, fixtures = {}, {}, {}
     expected = {'deep': DEEP, 'pro': PRO}
+    exclusions = []
     scripts = None
     for r in rows:
+        if 'interrupted' in r:
+            if not fixed or len(r) != 1 or not isinstance(r['interrupted'], str):
+                raise ValueError('An interruption must contain only the panel2 trial name')
+            exclusions.append(r['interrupted'])
+            continue
         suite, task, client, i = (r[k] for k in ('suite', 'task', 'client', 'repeat'))
         key = suite, task, client, i
         fixture = r['image'], r['base'], r['prompt'], r['timeout_s'], r['task_checksum']
@@ -119,6 +131,13 @@ def report(rows, fixed=True, clients=CLIENTS):
         seen[key] = r
     if fixed and len(set(binaries.values())) != len(binaries):
         raise ValueError('distinct panel clients must use distinct binaries')
+    if exclusions:
+        missing = sorted(f'panel2.{s}.{t}.{c}.{i}' for s, tasks in expected.items() for t in tasks
+                         for c in clients for i in range(1, 6) if (s, t, c, i) not in seen)
+        if sorted(exclusions) != missing:
+            raise ValueError('Reconciled panel2 requires exactly one interruption per missing measurement')
+        for trial in missing:
+            print(f'Interrupted, excluded from grades and means: {trial}')
     for suite in ('deep', 'pro'):
         tasks = expected[suite] if fixed else [t for s,t in fixtures if s == suite]
         if not tasks:
@@ -166,16 +185,22 @@ if __name__ == '__main__':
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('batch', nargs='?')
     source.add_argument('--results', type=Path, help='Recompute from published measurements, without the private ledger')
-    parser.add_argument('--export', type=Path, help='Write verified measurements only, never prompts or transcripts')
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('--export', type=Path, help='Write the complete panel2 measurements')
+    output.add_argument('--export-reconciled', type=Path, help='Account for every panel2 slot, naming interruptions separately')
     args = parser.parse_args()
+    destination = args.export or args.export_reconciled
+    if destination and args.batch != 'panel2':
+        parser.error('export requires the live panel2 batch')
     if args.results:
-        if args.export:
-            parser.error('export requires a live batch')
         report(read_results(args.results))
     elif not args.batch.isidentifier():
         parser.error('expected a batch identifier')
     else:
-        rows = list(read(args.batch))
+        rows = list(read(args.batch, include_interruptions=args.export_reconciled is not None))
+        if destination and len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:
+            parser.error('export requires the complete panel2 sample' if args.export else
+                         'reconciled export requires all panel2 slots to be accounted for')
         if args.batch in ('panel1', 'panel2'):
             if args.batch == 'panel1':
                 print('panel1: historical 50-request control, excluded from panel2')
@@ -187,11 +212,10 @@ if __name__ == '__main__':
                                           'awilixfix1', 'isolation1', 'navrecovery1', 'navprocfs1',
                                           'navsearch1')
             report(rows, fixed=False, clients=['candidate'] if single_build else CLIENTS)
-        if args.export:
-            if args.batch != 'panel2' or len(rows) != (len(DEEP) + len(PRO)) * len(CLIENTS) * 5:
-                parser.error('export requires the complete panel2 sample')
+        if destination:
             fields = ('suite task task_checksum client repeat model effort image base binary prompt scripts patch_sha256 patch_bytes '
                       'exit wall_s peak_bytes calls input output cached attempted timeout_s passed estimated_usd').split()
-            with args.export.open('x') as out:
+            with destination.open('x') as out:
                 for row in rows:
-                    print(json.dumps({k: row[k] for k in fields}), file=out)
+                    keys = ('interrupted',) if 'interrupted' in row else fields
+                    print(json.dumps({k: row[k] for k in keys}), file=out)
