@@ -159,9 +159,10 @@ so the wall times also reflect differences in host load.
 
 ## All ten Navidrome retest patches passed, but two commands timed out
 
-On SWE-bench Pro V2 Navidrome `27875ba`, both frozen tk builds reached the
-3,000-second deadline in each of the first two rounds. Harbor still accepted
-all four patches. The [Rotary change](https://github.com/softwarecorporation/rotary/commit/07ad9bd3f916a384d4bea1d78c0f2c10503e6593)
+On SWE-bench Pro V2 Navidrome `27875ba`, each frozen tk build reached the
+3,000-second deadline in four of five attempts. Harbor accepted all ten
+patches, including the eight from timed-out commands.
+The [Rotary change](https://github.com/softwarecorporation/rotary/commit/07ad9bd3f916a384d4bea1d78c0f2c10503e6593)
 lets Linux check `/proc` when the inspection command times out.
 
 After observing the stall, we ran each diagnostic build five times on the
@@ -327,7 +328,9 @@ private. It contains model traffic and patches. Do not run two copies.
 
 Run `python3 -B bench/luna/official_report.py panel2` to check each reported
 grade against the manifest, generation record, ledger, replayed patch and
-verifier output. Adding `--export measurements.jsonl` requires
+verifier output. The report skips results while the grader holds their trial
+lock. Once the grader releases the lock, an incomplete result fails validation.
+Adding `--export measurements.jsonl` requires
 all 1,080 measurements from `panel2`. Without credentials
 or the live environment, `python3 -B bench/luna/official_report.py --results measurements.jsonl`
 recomputes the tables from that file. It rejects duplicate binaries under

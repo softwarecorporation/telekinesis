@@ -1,6 +1,7 @@
 """Report only matched five-round panels, with incomplete attempts shown separately."""
 import argparse
 import ast
+import fcntl
 import hashlib
 import json
 import math
@@ -22,7 +23,13 @@ def nanodollars(n, out, cached, *, long_context):
 def read(batch):
     with sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True) as db:
         for result in sorted((WORK / 'runs').glob(f'{batch}.*/result.json')):
-            row = json.loads(result.read_text())
+            # The grader holds this lock until it finishes writing result.json.
+            with result.with_name('lock').open('rb') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                row = json.loads(result.read_text())
             trial = result.parent.name
             if trial != '.'.join([batch, row['suite'], row['task'], row['client'], str(row['repeat'])]):
                 raise ValueError(trial)

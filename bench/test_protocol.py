@@ -1,6 +1,7 @@
 """Offline protocol controls: python3 -B -m unittest discover -s bench -p test_protocol.py."""
 
 import copy
+import fcntl
 import json
 from pathlib import Path
 import subprocess
@@ -243,6 +244,23 @@ class ProtocolTests(unittest.TestCase):
 
 
 class AstraReportTests(unittest.TestCase):
+    def test_report_skips_only_active_writes(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            import official_report
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "usage.db").touch()
+            trial = root / "runs/panel2.deep.clack-async-autocomplete-options.tk.1"
+            trial.mkdir(parents=True)
+            with patch.multiple(official_report, ROOT=root, WORK=root):
+                with (trial / "lock").open("a") as writer:
+                    fcntl.flock(writer, fcntl.LOCK_EX)
+                    (trial / "result.json").touch()
+                    self.assertEqual(list(official_report.read("panel2")), [])
+                with self.assertRaises(json.JSONDecodeError):
+                    list(official_report.read("panel2"))
+
     def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):
         script = Path(__file__).parent / "luna/official_report.py"
         baseline = dict(
