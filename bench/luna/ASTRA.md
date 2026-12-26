@@ -101,6 +101,21 @@ loop warnings. One failed in 44 patched runs and one control. The other
 failed in 33 patched runs and neither control. These runs do not establish
 whether the patches caused either warning.
 
+## Pikachu finished three Scriggo attempts without a commit
+
+In rounds one, three and five, `git status` showed local changes. Pikachu
+exited 0 without requesting `git commit`. DeepSWE collected an empty diff
+each time. All 1,049 existing tests passed and all 48 new tests failed
+in each round. The verifier never saw the uncommitted changes.
+
+In all three attempts, Astra answered immediately after Pikachu
+[summarized the older messages](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/src/agent_context.cpp#L224-L275).
+Each summary mentioned the commit requirement and the outstanding work.
+Only the summary request disabled tools. The next request offered all ten
+tools again. In round four, Astra made 16 more tool calls after the summary,
+including a commit, and the patch passed. We cannot tell why it stopped in
+the other three rounds.
+
 ## One Scriggo package crashed before its tests ran
 
 In round two, Pikachu's Scriggo patch passed all 48 new tests and 871 of
@@ -330,10 +345,11 @@ or latency saving, and they do not count toward the panel.
 
 ## Unchanged verification summaries also broke the prefix
 
-The first two separate Scriggo retests each made 50 lead requests. In 11 of
-the 98 consecutive pairs, tk moved an unchanged, already stale verification
-summary past a shell result. Moving just that summary back restored the exact
-previous input prefix. Neither retest includes the fix below.
+The five separate Scriggo retests each made 50 lead requests. In 45 of
+245 consecutive pairs, tk moved an unchanged, already stale verification
+summary without a new check. Moving only that summary back restored the
+exact previous input prefix in 23 pairs. In the other 22, the response
+countdown had also changed. All five retests predate the fix below.
 
 [Rotary now keeps an unchanged summary in place](https://github.com/softwarecorporation/rotary/commit/6981fb689963614ffc4c3b82031f1688950e9876).
 We ran five alternating CLI pairs on macOS and Linux ARM64 for each of two
