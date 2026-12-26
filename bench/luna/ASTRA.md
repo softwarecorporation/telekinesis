@@ -127,6 +127,27 @@ reused more input, but these five attempts per build cannot establish whether
 the changes affected accuracy. The retests ran separately from the panel,
 so the wall times also reflect differences in host load.
 
+## Five Navidrome retests finished before the deadline
+
+On SWE-bench Pro V2 Navidrome `27875ba`, both frozen tk builds reached the
+3,000-second deadline in round one. Harbor still accepted both patches.
+A separate retry-only build logged a process inspection timeout after its
+retry. The [Rotary change](https://github.com/softwarecorporation/rotary/commit/07ad9bd3f916a384d4bea1d78c0f2c10503e6593)
+lets Linux check `/proc` when the inspection command times out.
+
+We ran [the revised tk build](https://github.com/softwarecorporation/telekinesis/commit/d2e24a7b124fdf746af60262b7a5cd64ede3dc96)
+five times on the same fixture after observing the stall. All five commands
+exited normally. Harbor ran `TestMime` and `TestServer` on each distinct patch;
+both tests passed each time. These diagnostics (`navprocfs1`) are excluded
+from the panel.
+
+| Passed | Timeouts | Mean requests | Mean wall s (range) | Mean peak MiB | Mean est. USD |
+|---:|---:|---:|---:|---:|---:|
+| 5/5 | 0/5 | 15.4 | 596.34 (435.99–739.32) | 1007.52 | 0.278 |
+
+The logs do not show whether the fallback ran. These results cannot establish
+what caused the frozen builds to stall or how much time the change saved.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
