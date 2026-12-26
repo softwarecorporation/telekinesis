@@ -192,6 +192,22 @@ worker, so these retests do not measure delegated search. Mean cost and wall
 time were higher with the revised guidance. The batches ran separately on
 one issue under varying host load. Neither counts toward the matched panel.
 
+## Background results moved an unchanged todo list
+
+Across 802 requests from 35 diagnostic attempts on seven issues, six requests
+delivered a new background tool result. In all six, tk moved the same todo
+list to the end of the conversation. Removing that list from both requests
+restored the previous input as an exact prefix. These six requests averaged
+27,303 input tokens, of which Astra reported 2,551 cached.
+
+[Rotary](https://github.com/softwarecorporation/rotary/commit/3ee28e92e2203469f9684d3ddb77d2cd5178845b)
+now distinguishes a background result from user steering. We made a file read
+finish in the background and compared the requests tk sent to a local provider.
+In five alternating pairs on each of macOS and Linux ARM64, the previous build
+lost the prefix every time and the updated build preserved it every time.
+These offline checks measure request order only. They do not establish a cost
+or latency saving, and they do not count toward the panel.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
