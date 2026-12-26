@@ -394,6 +394,36 @@ from the saved history, so response 24 did not feed into response 25. We
 ran no suggested commands and did not score answer quality. This diagnostic
 (`workerdeadline1`, $1.195 estimated) adds no grades to the comparison.
 
+## Zero worker estimates hid costs from the lead
+
+Through Clack round three, the two frozen tk builds had 66 graded attempts.
+In 48 of them, the leads started 91 workers. We linked worker prompts and
+follow-up tool calls to the request ledger and counted each worker ID once.
+All 89 results the leads saw reported `cost: 0`. Those workers made 1,101
+requests worth an estimated $25.819165. Two more workers made 22 requests
+($0.621696) before a tk timeout left the lead without their results.
+
+The ledger already included all 2,887 requests ($361.306704) across the 66
+attempts. The engine had no price for Astra. Its zero estimate did not mean
+the requests were free. The benchmark uses the separate meter below.
+
+An offline test found a second problem. Even with explicit model prices,
+workers ignored the host's prices and inherited the budget from before the
+lead asked for a worker. [Rotary now uses the host's prices and remaining
+budget at dispatch](https://github.com/softwarecorporation/rotary/commit/5a2bb9e59e7ac0e5fb1a92cb34c62b8cab26e552).
+With a $1 limit and a $0.625 lead request, the worker recorded its $0.50
+response and stopped before the requested write. The response itself can
+cross the limit. This check does not pool spending across workers.
+
+We also drove the real tk terminal with a local provider in five alternating
+pairs on each of macOS and Linux ARM64. The provider reported usage worth
+$0.0125 for the lead and $0.01 for the worker's first response. With a $0.02
+limit, the previous build wrote the file in all ten trials. The new build
+stopped every write. At $0.025, both builds wrote the file every time.
+With unpriced Astra usage, both builds allowed the write. Only the new
+build warned when we set and queried the limit. These offline checks made
+no paid requests and contributed no grades.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs

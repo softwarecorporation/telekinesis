@@ -3385,7 +3385,13 @@ mod tests {
     fn budget_command_exposes_bounded_turn_controls() {
         let mut agent = rx4::agent::Agent::new();
         assert!(budget_summary(&agent).contains("max_turns=50"));
-        assert!(apply_budget_command(&mut agent, "cost 1.25").contains("1.2500"));
+        agent.set_model("unpriced-model");
+        let confirmation = apply_budget_command(&mut agent, "cost 1.25");
+        assert!(confirmation.contains("1.2500"));
+        assert!(confirmation.contains("No price"));
+        assert!(budget_summary(&agent).contains("No price"));
+        agent.set_model("gpt-4o");
+        assert!(!budget_summary(&agent).contains("No price"));
         assert!(apply_budget_command(&mut agent, "time 90").contains("90s"));
         assert_eq!(
             apply_budget_command(&mut agent, "turns 7"),
