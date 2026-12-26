@@ -562,6 +562,25 @@ returned five errors and the new build returned five correct exits. When
 the inspector remained unavailable after exit, both reported all five
 errors. These trials used a local provider and contribute no grades.
 
+## Workers can distinguish a failed inspection from a cancellation
+
+Six workers in the first two Element Web rounds reported cancellation after
+an `exec wait` with no visible result. The traces show no explicit cancel
+request. They do not tell us why those workers stopped.
+
+We forced process inspection to fail in a networkless Linux ARM64 container.
+In five alternating CLI pairs, the previous build reported cancellation on
+all five failed `exec wait` calls. [Rotary retained the inspection error](https://github.com/softwarecorporation/rotary/commit/56e0b97cef4b4ab73ddb43ba474e4fe2cab3e3f8)
+in all five, even after cleanup succeeded.
+
+Workers now [inherit the lead's single shell inspection retry](https://github.com/softwarecorporation/rotary/commit/86db3601587025abd955fc68d0b0fd21558ac71c).
+With one failed inspection, all five revised workers finished without help.
+All five previous workers needed an explicit cleanup request. With two
+failures, the revised workers waited for one explicit request, then reported
+the error. Every command ran exactly once. Both builds preserved normal exits
+and genuine cancellations in five pairs per case on Linux and macOS ARM64.
+These offline checks add no grades.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
