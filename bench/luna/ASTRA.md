@@ -637,6 +637,26 @@ explicit cleanup. Every command ran once. Five alternating pairs per case on
 Linux and macOS also preserved ordinary exits, descendant waits and timeouts.
 These checks used a local provider and did not change the frozen clients.
 
+## Isolated workers ran `exec` in the lead checkout
+
+In the first 81 graded attempts across the two frozen tk builds, workers
+launched 19 programs through `exec`. Eighteen launches shared the lead's
+workspace by request. In baseline Awilix round five, an isolated worker's
+`exec wait` timed out. The trace does not show the working directory or
+explain the timeout.
+
+We gave the lead an uncommitted edit to a marker file. An isolated worker
+then read the file and copied it using relative paths. Both frozen builds
+read the lead's edit and wrote the copy in the lead checkout in all five
+Linux ARM64 trials per build.
+
+[Rotary now starts the program in the caller's workspace](https://github.com/softwarecorporation/rotary/commit/4d080719ec51409e053506aeff6bc9c074b92afd).
+In five alternating CLI pairs on each of Linux ARM64 and macOS, all ten
+previous runs used the lead checkout. All ten revised runs read the committed
+file and wrote only in the worker checkout. The lead and explicitly shared
+workers still used the lead checkout in all 40 control runs. These checks
+used a local provider and add no benchmark grades.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
