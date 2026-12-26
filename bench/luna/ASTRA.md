@@ -657,6 +657,29 @@ file and wrote only in the worker checkout. The lead and explicitly shared
 workers still used the lead checkout in all 40 control runs. These checks
 used a local provider and add no benchmark grades.
 
+## Baseline tk finished Scriggo without committing
+
+Both frozen tk leads used all 50 responses in Scriggo round one. The baseline
+used another 67 worker requests and one oracle request. One worker reached its
+25th response with a tool call and [returned no answer](#two-workers-reported-completion-without-an-answer).
+The lead's last check showed seven passing Go packages, 20 modified files and
+five untracked files. It reported the unfinished work on response 50. It never
+ran `git commit`, so Pier received an empty diff and all 48 new tests failed.
+We cannot tell whether the uncommitted changes would have passed.
+
+The candidate used 33 worker requests and one oracle request. It committed on
+response 49 and passed all 1,097 required tests. The comparison cannot isolate
+the contribution of delegation, testing or the timing of the commit.
+
+[Rotary now flags the last tool turn](https://github.com/softwarecorporation/rotary/commit/880d2876e44cf7b1e481c24f1ff0df8deb60f5f0)
+when two responses remain. It asks the model to reserve the last response
+for reporting.
+In five alternating CLI pairs per case on macOS and Linux ARM64, the new
+warning reached the local provider in all 30 eligible requests and no others.
+The previous build sent the generic countdown instead. We also checked
+one-response sessions and disabled feedback. The provider scripted the same
+actions for both builds, so this checks the warning, not Astra's decisions.
+
 ## Reproduce the sample
 
 Use Python 3.14, Docker with both architectures, the pinned Pier and Harbor CLIs
