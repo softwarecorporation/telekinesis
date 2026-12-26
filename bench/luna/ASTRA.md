@@ -45,8 +45,11 @@ the official reward nor the denominator.
 `official_report.py` counts timeouts across all graded attempts when the CLI
 exits with status 124 or 137 at or after the task deadline. For example,
 `2 (1)` means two commands timed out and one of their patches passed. That
-pass also counts in the official score. An early exit with the same status
-does not count as a timeout.
+pass also counts in the official score. A note below each table lists other
+nonzero exits, including early exits with status 124 or 137, when present.
+For example, OpenCode logged `ECONNRESET` and exited 1 after 440.49 seconds
+on its fifth Navidrome `27875ba` attempt. Harbor passed both required tests.
+The logs do not show whether the client received the final model response.
 
 The panel report computes means only on tasks with all 45 results.
 It averages the five round accuracies and

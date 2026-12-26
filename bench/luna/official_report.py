@@ -98,9 +98,17 @@ def report(rows, fixed=True, clients=CLIENTS):
               (' (partial)' if graded < total else ''))
         print('| Client | Graded (all) | Passes (all) | Timeouts (of which passed) | Matched mean accuracy (round range) | Mean wall s | Mean peak MiB | Mean est. USD |')
         print('|---|---:|---:|---:|---:|---:|---:|---:|')
+        exit_notes = []
         for client in clients:
             all_rows = [r for (s,t,c,i),r in seen.items() if s == suite and c == client]
-            timeouts = [r for r in all_rows if r['exit'] in (124, 137) and r['wall_s'] >= r['timeout_s']]
+            timeouts, other = [], []
+            for r in all_rows:
+                if r['exit'] in (124, 137) and r['wall_s'] >= r['timeout_s']:
+                    timeouts.append(r)
+                elif r['exit'] != 0:
+                    other.append(r)
+            if other:
+                exit_notes.append(f"{client} {len(other)} ({sum(r['passed'] for r in other)})")
             panel = [r for r in all_rows if r['task'] in complete]
             print(f"| {client} | {len(all_rows)} | {sum(r['passed'] for r in all_rows)} | "
                   f"{len(timeouts)} ({sum(r['passed'] for r in timeouts)}) |", end=' ')
@@ -110,6 +118,8 @@ def report(rows, fixed=True, clients=CLIENTS):
                       f"{mean(r['peak_bytes'] for r in panel)/2**20:.2f} | {mean(r['estimated_usd'] for r in panel):.3f} |")
             else:
                 print('— | — | — | — |')
+        if exit_notes:
+            print('\nOther nonzero CLI exits (of which passed): ' + ', '.join(exit_notes))
 
 
 if __name__ == '__main__':
