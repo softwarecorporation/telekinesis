@@ -332,6 +332,22 @@ early matches and distinguished scoped hits from misses. These were offline
 checks. Neither frozen tk build called either tool in the 5,433 recorded
 tool calls across 100 graded attempts through NodeBB.
 
+## Repeated queries missed changes in a shared checkout
+
+A worker or editor changed a file and added another between two identical
+requests. The lead reused old `grep`, `find` and `ls` results. Only `read`
+with tracking enabled saw the edit. Changing `src` to `./src` made all four
+tools return current results. [Rotary now reruns those queries](https://github.com/softwarecorporation/rotary/commit/809587ff8171e70944109059cd03a71fe06298f9)
+instead of reusing the lead's cached results.
+
+We ran five alternating CLI pairs per case with read tracking on and five
+with it off. The results matched on macOS and Linux. On each platform, the
+previous build returned 5 of 40 correct results after worker writes and
+5 of 40 after editor writes. The revised build returned 40 of 40 in both
+cases. Both returned 40 of 40 on an unchanged checkout. These checks ran
+offline. In the first 51 graded attempts per frozen build, neither repeated
+any of these four calls with identical arguments within an attempt.
+
 ## Explaining that a wait timeout stops the process changed Astra’s next action
 
 In the five `navsearch1` attempts, tk called `exec wait` eight times for Go
