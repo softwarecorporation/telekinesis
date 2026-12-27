@@ -808,6 +808,21 @@ The official Scriggo runs use two CPUs. The stress test shows one way the
 wait can happen. It does not establish why a panel run stalled or count
 toward any grade.
 
+## A failed `ps` could leave `tk exec` waiting after Bash exited
+
+We forced `ps` to exit 7, die by signal, or print a partial process list
+and exit 7 while a child still ran. Each case used five alternating pairs
+on Linux ARM64 and five on Linux x86-64, with a local provider. The previous
+build was still waiting at five seconds in all 30 trials.
+
+[Rotary now discards the failed listing and checks `/proc`](https://github.com/softwarecorporation/rotary/commit/af102165e345f13494bf2962714e5e9012eb10f9).
+All 30 revised trials returned the expected text and Bash exit code 23.
+In all ten partial-list trials, the child finished writing before tk returned
+the result. Both builds passed all 20 ordinary and timed-out `ps` checks
+per build. Both kept waiting in five ARM64 trials each when `ps` exited 0
+with malformed output. Bash ran once in each of the 110 offline trials.
+The panel logs do not establish that `ps` failed in an official run.
+
 ## A command could write files after `tk exec` returned
 
 In the first 89 graded tk attempts, the lead started 40 programs with
