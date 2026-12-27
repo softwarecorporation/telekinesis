@@ -642,6 +642,21 @@ Both builds reported the correct exit status in all 70 controls per build,
 including mixed runs where some tests ran. Go was unavailable on the Linux
 host. These offline checks add no Astra grades.
 
+## Bun can exit successfully without running a test
+
+Bun includes skipped and todo cases in its `Ran` total. It can also exit 0
+when no files or tests match. [Rotary](https://github.com/softwarecorporation/rotary/commit/3a2f546054a4eeb7a05d7faa5af0df6276c0ac9a)
+now checks the final pass count and Bun's no-match messages. A run with no
+executed tests leaves the previous failure visible as stale.
+
+We ran six empty selections and three controls through `bun test`,
+`bun run test` and `npm test` on Linux with Bun 1.4.4 and a local provider.
+Across five alternating pairs per case and command, the old build reported
+90 false passes in 90 empty runs. The new build reported none. Both builds
+correctly reported all 45 controls per build, including a passing test
+that printed a misleading `No tests found!` line. These offline checks
+do not count toward Astra results.
+
 ## A successful Go package does not report a test count
 
 In Navidrome retests `navprocfs1` attempt 4 and `navsearch1` attempt 2,
