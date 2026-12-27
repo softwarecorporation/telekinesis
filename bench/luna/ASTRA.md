@@ -315,6 +315,23 @@ revised build handled all ten file searches, all ten sibling-only misses,
 and all ten missing paths correctly. Both builds found both files when
 asked to search the directory. This check adds no benchmark grades.
 
+## A broad search skipped every NodeBB source file
+
+In five fresh read-only copies of the NodeBB image, the default directory
+walk found 4,561 eligible files. The first of 630 files under `src` came
+at position 3,851. The built-in `grep` and `find` stop at 2,000 files, so
+both missed a known result at the repository root and found it under `src`.
+[Rotary now flags a partial search](https://github.com/softwarecorporation/rotary/commit/32779e4370daeb2b8d1413ffba30d22253637911)
+and suggests narrowing the path. Exactly 2,000 eligible files do not trigger
+the warning.
+
+We alternated the previous and revised CLI in those five Linux containers
+and in five macOS pairs on a 2,505-file fixture. Only the revised build
+flagged all 20 partial misses and all 20 partial hits. Both builds kept the
+early matches and distinguished scoped hits from misses. These were offline
+checks. Neither frozen tk build called either tool in the 5,433 recorded
+tool calls across 100 graded attempts through NodeBB.
+
 ## Explaining that a wait timeout stops the process changed Astra’s next action
 
 In the five `navsearch1` attempts, tk called `exec wait` eight times for Go
