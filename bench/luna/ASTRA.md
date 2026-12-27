@@ -417,6 +417,23 @@ countdown active, both changed all 60 because the remaining count changed.
 These checks used a local provider. They measure request order, not Astra
 cache hits, cost or speed.
 
+## A shared worker could leave a passing check marked fresh
+
+The lead started a worker and ran `bun test`. The test passed. After the
+worker changed the input in the same checkout, the lead still saw a fresh
+pass. Rerunning the test failed. [Rotary now tracks activity in the shared
+checkout](https://github.com/softwarecorporation/rotary/commit/0f0a0aa945ec9bc92a37d70b6cbc600ab5ccfff1)
+without giving workers the lead's results.
+
+We ran five alternating CLI pairs per case on macOS and Linux x86-64 with
+a local provider. On each platform the previous build marked 0 of 25
+affected checks stale and the revised build marked all 25 stale. Cases
+covered a file write, a shell edit with each exit outcome, and a write
+overlapping the test in each start order. All 25 reruns failed on each
+build. Both builds kept all ten controls fresh per platform: the worker
+only read the input or edited a separate checkout. Neither frozen client
+had this verification display, so the finding does not explain a grade.
+
 ## Clipped shell output now identifies the first incomplete line
 
 In 28 of 40 diagnostic attempts, tk clipped at least one shell result. Of 144
