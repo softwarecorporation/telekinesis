@@ -14,6 +14,11 @@ from official_grade import required_tests, verified_trial
 from panel import DEEP, PRO, interrupted
 from run import ROOT
 
+# NodeBB was the first task to need a checkout with pre-existing untracked files.
+BEFORE_NODEBB = frozenset(DEEP[:5] + PRO[:4])
+ORIGINAL_RUNNER = 'f9a447434074af7acf172147081d470109dbed106887c94234a655b2c372e840'
+NODEBB_RUNNER = 'd86685ae7a4f502e076ecc5a44dd9e68090ab53f2cb7da9320a85a5e423ed17a'
+
 
 def nanodollars(n, out, cached, *, long_context):
     write, read_rate, generated = (20_000, 800, 60_000) if long_context else (10_000, 400, 40_000)
@@ -114,7 +119,7 @@ def report(rows, fixed=True, clients=CLIENTS):
     seen, binaries, fixtures = {}, {}, {}
     expected = {'deep': DEEP, 'pro': PRO}
     exclusions = []
-    scripts = None
+    scripts = {}
     for r in rows:
         if 'interrupted' in r:
             if not fixed or len(r) != 1 or not isinstance(r['interrupted'], str):
@@ -124,10 +129,10 @@ def report(rows, fixed=True, clients=CLIENTS):
         suite, task, client, i = (r[k] for k in ('suite', 'task', 'client', 'repeat'))
         key = suite, task, client, i
         fixture = r['image'], r['base'], r['prompt'], r['timeout_s'], r['task_checksum']
-        if scripts is None:
-            scripts = r['scripts']
+        phase = 'before' if fixed and task in BEFORE_NODEBB else 'from_nodebb'
         if (key in seen or client not in clients or suite not in ('deep','pro')
-                or (fixed and task not in expected[suite]) or r['scripts'] != scripts
+                or (fixed and task not in expected[suite]) or not isinstance(r['scripts'], dict)
+                or scripts.setdefault(phase, r['scripts']) != r['scripts']
                 or type(i) is not int or not 1 <= i <= 5 or type(r['passed']) is not bool
                 or type(r['exit']) is not int or type(r['peak_bytes']) is not int or r['peak_bytes'] <= 0
                 or ('patch_bytes' in r and (type(r['patch_bytes']) is not int or r['patch_bytes'] < 0))
@@ -138,6 +143,10 @@ def report(rows, fixed=True, clients=CLIENTS):
                 or fixtures.setdefault((suite, task), fixture) != fixture):
             raise ValueError(f'invalid or unmatched trial {key}')
         seen[key] = r
+    if len(scripts) == 2 and scripts['before'] != scripts['from_nodebb']:
+        before = scripts['before']
+        if before.get('official') != ORIGINAL_RUNNER or scripts['from_nodebb'] != dict(before, official=NODEBB_RUNNER):
+            raise ValueError('unexpected script change across the NodeBB boundary')
     if fixed and len(set(binaries.values())) != len(binaries):
         raise ValueError('distinct panel clients must use distinct binaries')
     if exclusions:

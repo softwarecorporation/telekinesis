@@ -88,6 +88,27 @@ including grading. Early runs sometimes left slots idle behind a slow attempt.
 The scheduler now starts the next seeded attempt when any slot opens. Concurrent
 jobs, emulation, provider caching and host load affect timing.
 
+## NodeBB ships three untracked Redis files
+
+The official NodeBB `7679737` image contains three files in `appendonlydir/`.
+Without a checkout change, `git add -A` would include all three in an empty
+submission. The first three setup attempts stopped before any model call.
+
+For this image only, [the runner](official.py) checks the base commit, the
+exact list of untracked paths and their SHA-256 hashes. It adds just those
+paths to the disposable checkout's `.git/info/exclude`. The files stay in
+place. Other changes still fail the clean-tree check. A new file in the same
+directory still enters the patch. Harbor replays it in the unmodified image.
+
+All nine clients use the same setup for all five rounds. The first five
+DeepSWE and first four Pro tasks used the original runner. From NodeBB on,
+[the report](official_report.py) permits only the recorded change to
+`official.py`. All other generation scripts must match across both groups.
+
+In a separate unchanged control, Harbor reported 284 test results for 275
+distinct required names. The repeated names had consistent outcomes. All 268
+existing tests passed and all seven new tests failed.
+
 ## All 45 qutebrowser patches passed the required tests
 
 For qutebrowser `6b320dc`, the [Pro V2 verifier](https://github.com/scaleapi/SWE-bench_Pro-os/blob/66f92766bba642462d4bbe5479e83f91f9211862/v2/tasks/instance_qutebrowser__qutebrowser-6b320dc18662580e1313d2548fdd6231d2a97e6d-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d/tests/test.sh#L203-L214)

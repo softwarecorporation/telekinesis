@@ -17,6 +17,13 @@ from setup import check_exclusion
 
 WORK = HERE.parents[1] / '.amp/in/official'
 CLIENTS = ['tk', 'candidate', 'pikachu', 'crush', 'codex', 'fx', 'omp', 'opencode', 'pi']
+NODEBB_IMAGE = 'sha256:da4618074db41e0b6216f0656808d81bba03bdc0b4fae11cf82b0373a9f090b0'
+NODEBB_BASE = 'a2ebf53b6098635c3abcab3fd9144c766e32b350'
+NODEBB_REDIS = {
+    'appendonlydir/appendonly.aof.1.base.rdb': 'f7a50dd170a3e82e50026736cb2447db9b6ede59b6417c1df17f59137f386729',
+    'appendonlydir/appendonly.aof.1.incr.aof': '7bf6b31e8807364760bb505a9f007bba9fbd0f01a681f24f657bb26759813450',
+    'appendonlydir/appendonly.aof.manifest': 'ca465c5845ad4d4c0a2b4cda8853efeb9423cb4242a4eaaa5ecbaa00a4e75492',
+}
 
 
 def trial(args, name, repeat):
@@ -67,6 +74,15 @@ def trial(args, name, repeat):
                 base = output(*cmd, 'git', 'rev-parse', 'HEAD')
                 if suite == 'deep' and base != config['metadata']['base_commit_hash']:
                     raise RuntimeError('unexpected DeepSWE base')
+                if suite == 'pro' and image == NODEBB_IMAGE:
+                    # Fresh replay already has this Redis state. Leave it on disk, outside git add -A.
+                    status = output(*cmd, 'git', 'status', '--porcelain', '-uall').splitlines()
+                    if base != NODEBB_BASE or status != ['?? ' + p for p in NODEBB_REDIS]:
+                        raise RuntimeError('unexpected NodeBB fixture')
+                    hashes = output(*cmd, 'sha256sum', *NODEBB_REDIS).splitlines()
+                    if hashes != [f'{sha}  {p}' for p, sha in NODEBB_REDIS.items()]:
+                        raise RuntimeError('unexpected NodeBB Redis state')
+                    output(*cmd, 'sh', '-c', 'printf "\\n/%s\\n" "$@" >> .git/info/exclude', 'sh', *NODEBB_REDIS)
                 if output(*cmd, 'git', 'status', '--porcelain'):
                     raise RuntimeError('dirty starting tree')
                 spec = dict(prompt=(task / 'instruction.md').read_text(), cwd='/app')

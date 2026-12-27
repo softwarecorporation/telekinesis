@@ -423,6 +423,27 @@ class AstraReportTests(unittest.TestCase):
                     self.assertIn("111/115 shared successful task/round pairs", output)
                     self.assertIn("| tk | 115/115 | 100.00% | 53.43 | 54.46 |", output)
 
+    def test_report_allows_only_the_recorded_nodebb_runner_transition(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            import official_report as report
+
+        before = dict(official="f9a447434074af7acf172147081d470109dbed106887c94234a655b2c372e840", run="fixed")
+        after = dict(before, official="d86685ae7a4f502e076ecc5a44dd9e68090ab53f2cb7da9320a85a5e423ed17a")
+        scriggo = dict(self.measurement(), task=report.DEEP[4], scripts=before)
+        nodebb = dict(self.measurement(), suite="pro", task=report.PRO[4], scripts=after)
+        arktype = dict(self.measurement(), task=report.DEEP[5], scripts=after)
+        with redirect_stdout(io.StringIO()):
+            report.report([nodebb, scriggo, arktype])
+            for records in (
+                [scriggo, dict(nodebb, scripts=dict(after, run="changed"))],
+                [scriggo, dict(nodebb, scripts=dict(after, official="unknown"))],
+                [scriggo, nodebb, dict(nodebb, repeat=2, scripts=before)],
+                [scriggo, nodebb, dict(arktype, scripts=before)],
+                [dict(scriggo, scripts=after), dict(nodebb, scripts=before)],
+            ):
+                with self.subTest(records=records), self.assertRaises(ValueError):
+                    report.report(records)
+
     def test_offline_report_rejects_relabelled_builds_and_invalid_measurements(self):
         script = Path(__file__).parent / "luna/official_report.py"
         baseline = self.measurement()
