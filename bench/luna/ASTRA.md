@@ -131,18 +131,25 @@ whether the patches caused either warning.
 
 ## ArkType patches crashed while building recursive validators
 
-In round three, candidate tk passed all 1,704 required checks. Baseline tk
-passed 1,701 and Pikachu passed 1,702. Both failed two recursive cases.
-Pi failed the same cases in round two, as did FX and OpenCode in round
-four. In offline replays, all five patches tested `null` against an
-unfinished validator and crashed before the first assertion. Each
-client's first-round patch passed all six assertions.
+Candidate tk submitted five distinct patches. All five passed every one
+of the 1,704 required checks. Baseline tk passed in rounds one, two and
+five. The two builds took about the same time on this issue: 913.57 s per
+attempt for the candidate and 909.77 s for the baseline.
 
-The affected baseline tk, Pikachu, FX and OpenCode patches passed their
-own recursive examples. We tried one more schema: an object with a required
-`next` field that accepts another such object or `null`. Starting at the
-nullable definition worked. Changing only the starting reference to the
-object caused all four patches to throw. The candidate handled both starts.
+In round three, baseline tk passed 1,701 checks and Pikachu passed 1,702.
+Both failed two recursive cases. Pi failed the same cases in round two.
+In round four, baseline tk, Pikachu, FX and OpenCode each passed 1,702
+and failed those two cases. Pikachu's fifth patch failed the same two
+checks with the same initialization error as its previous two.
+
+In offline replays, all seven failing recursive patches from rounds two
+through four tested `null` against an unfinished validator and crashed
+before the first assertion. Each client's first-round patch passed all
+six assertions. The four round-four patches passed their own recursive
+examples. We tried an object with a required `next` field
+that accepts another such object or `null`. Starting at the nullable
+definition worked. Changing only the starting reference to the object
+caused all four patches to throw. The candidate handled both starts.
 
 Baseline tk and Pi also failed an existing test that compares the exact
 TypeScript error for a numeric `propertyNames` schema. This was the only
@@ -150,7 +157,14 @@ failure for Crush in round two and FX in round three. With TypeScript 5.9.3,
 allowing references changed the error text in all four patches. Each still
 rejected the number and accepted a string schema. Baseline tk's local Mocha
 run passed 67 tests with `--skipTypes`, so it never checked that error.
-The offline replays do not replace any official grade.
+
+In round five, FX passed its own eight assertions but rejected valid
+objects in two official cases. For example, a schema declared string
+properties `a` and `b` and required `b` when `a` was present. The patch
+rejected an object with both strings. Changing only the array-form
+`dependencies` keyword to the equivalent `dependentRequired` made all
+13 assertions in the two cases pass. These replays do not replace any
+official grade.
 
 ## Pikachu finished three Scriggo attempts without a commit
 
