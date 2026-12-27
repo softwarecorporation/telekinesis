@@ -614,6 +614,20 @@ the failure count but no nonzero exit after `| tail -3`. Standalone checks
 reported the correct exit and test counts for a pass, a failure, and a failure
 with clipped output in every run. The change leaves Bash behavior intact.
 
+## Skipping every selected pytest test hid a prior failure
+
+After a failing check, we ran pytest again with only skipped tests selected.
+Pytest exited 0. The previous tk build replaced the failure with a fresh
+pass. [Rotary](https://github.com/softwarecorporation/rotary/commit/ca2f5708ebd745402be86687ac7440551da40151)
+now keeps the earlier failure visible and marks it stale when the final
+pytest summary reports only skips, deselections and optional warnings.
+
+We alternated the builds five times per case on both macOS and Linux with
+a local provider. Across three skip-only cases, the old build reported a
+fresh pass in 30 of 30 runs. The new build did so in none. Both builds
+kept the correct exit status in all 50 controls per build, including mixed
+results and empty selections. These offline checks add no Astra grades.
+
 ## A successful Go package does not report a test count
 
 In Navidrome retests `navprocfs1` attempt 4 and `navsearch1` attempt 2,
