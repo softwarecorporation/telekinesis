@@ -787,6 +787,33 @@ The official Scriggo runs use two CPUs. The stress test shows one way the
 wait can happen. It does not establish why a panel run stalled or count
 toward any grade.
 
+## A command could write files after `tk exec` returned
+
+In the first 89 graded tk attempts, the lead started 40 programs with
+`exec`. For 11 process IDs across nine attempts, it never requested `wait`
+or `kill`. Seven attempts timed out and two exited normally. The records
+do not show whether those programs were still running at exit. None of
+the 4,901 recorded tool calls used `tool_pipeline`.
+
+We checked process ownership separately with a local provider on macOS
+ARM64 and Linux x86-64. Each case ran five alternating pairs per platform.
+The counts show how often the problem occurred across both platforms.
+
+| Offline shell check | Before | [After the Rotary update](https://github.com/softwarecorporation/rotary/commit/b94fde56ef438a6c8883e348202142257ecc9502) |
+| --- | ---: | ---: |
+| CLI exited at the turn limit while Bash was still reading a pipe | 10/10 | 0/10 |
+| Shell wrote a file after the pipeline's 30-second timeout | 10/10 | 0/10 |
+| Shell wrote a file after the CLI's two-second budget expired | 10/10 | 0/10 |
+
+Both builds returned the expected output in all ten ordinary pipeline runs.
+We then kept Rotary fixed and started a program that waited for a signal
+file. We created the file only after `tk exec` returned. The program still
+responded in all 30 trials, covering normal completion, the turn limit and
+an HTTP 400 error. [Closing the process registry before exit](https://github.com/softwarecorporation/telekinesis/commit/a5f544b3eb3416042503205bf58a41cdf9030d75)
+reduced that to 0/30. Explicit `wait` and `kill` left no managed program
+alive in any of the 40 control runs. These checks tracked the program's PID
+and file writes. They do not explain the panel timeouts or change a grade.
+
 ## Isolated workers ran `exec` in the lead checkout
 
 In the first 81 graded attempts across the two frozen tk builds, workers
