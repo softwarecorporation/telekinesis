@@ -79,14 +79,21 @@ client take when all nine succeeded? It includes a matched task and round only
 if every client passed, exited with code 0 and finished within the deadline.
 The report gives the number of qualifying pairs and shows `n/a` if none qualify.
 
-Wall time spans CLI invocation through exit, including
-tools and inference but excluding setup and grading. Peak MiB is the generation
-container's cgroup `memory.peak`, including children and page cache, not CLI RSS.
+Wall time spans CLI invocation through exit, including tools and inference but
+excluding setup and grading. Peak MiB measures the generation container's
+cgroup `memory.peak` from setup through CLI exit. It includes child processes
+and page cache, so it cannot tell us the CLI's resident memory alone.
+
 ARM64 clients run in amd64 task images on an ARM64 Docker host. The panel stages
 one issue at a time, with up to two DeepSWE or three Pro attempts in flight,
 including grading. Early runs sometimes left slots idle behind a slow attempt.
-The scheduler now starts the next seeded attempt when any slot opens. Concurrent
-jobs, emulation, provider caching and host load affect timing.
+The scheduler now starts the next seeded attempt when any slot opens.
+
+Each issue uses the same five queue orders. Candidate tk precedes baseline tk
+in rounds 1, 2, 4 and 5. On the first nine fully matched issues, the candidate
+made the first Astra request of the pair in 36 of 45 rounds. We cannot separate
+the effect of the build on timing from order, concurrent jobs, emulation, host
+load or provider caching.
 
 ## NodeBB ships three untracked Redis files
 
@@ -433,6 +440,21 @@ overlapping the test in each start order. All 25 reruns failed on each
 build. Both builds kept all ten controls fresh per platform: the worker
 only read the input or edited a separate checkout. Neither frozen client
 had this verification display, so the finding does not explain a grade.
+
+## A managed program could edit files after a check passed
+
+The lead or a shared worker started a program with `exec`. The program waited
+until `bun test` passed, changed the test input and exited. The previous build
+still showed a fresh pass. [Rotary now tracks the program until it stops](https://github.com/softwarecorporation/rotary/commit/6ae4832dea3af0680f54c9125a4762642b1fed0a).
+Overlapping checks stay stale until the agent reruns them.
+
+We ran five alternating CLI pairs per case with a local provider on macOS and
+Linux x86-64. On each platform, the previous build marked 0 of 10 affected
+checks stale and the revised build marked all 10 stale. All 10 reruns failed
+on both builds. Both kept all 10 controls fresh when the program failed to
+start or wrote in a separate checkout. Killing the program before it wrote
+also left all five overlapping checks stale on the revised build. Rerunning
+them gave five fresh passes. These offline results add no Astra grades.
 
 ## Clipped shell output now identifies the first incomplete line
 
