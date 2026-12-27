@@ -129,6 +129,28 @@ loop warnings. One failed in 44 patched runs and one control. The other
 failed in 33 patched runs and neither control. These runs do not establish
 whether the patches caused either warning.
 
+## Three ArkType patches crashed while building recursive validators
+
+In round three, candidate tk passed all 1,704 required checks. Baseline tk
+passed 1,701 and Pikachu passed 1,702. Both failed the same two recursive
+cases as Pi in round two. In offline replays, each patch tested `null`
+against an unfinished validator and crashed before the first assertion.
+The first-round patches from those three clients passed all six assertions.
+
+The round-three baseline and Pikachu patches passed their own recursive
+examples. We tried one more schema: an object with a required `next` field
+that accepts another such object or `null`. Starting at the nullable
+definition worked. Changing only the starting reference to the object
+caused both patches to throw. The candidate handled both starting points.
+
+Baseline tk and Pi also failed an existing test that compares the exact
+TypeScript error for a numeric `propertyNames` schema. This was the only
+failure for Crush in round two. With TypeScript 5.9.3, allowing references
+changed the error text in all three patches. Each still rejected the number
+and accepted a string schema. Baseline tk's local Mocha run passed 67 tests
+with `--skipTypes`, so it never checked that error. The offline replays
+do not replace any official grade.
+
 ## Pikachu finished three Scriggo attempts without a commit
 
 In rounds one, three and five, `git status` showed local changes. Pikachu
