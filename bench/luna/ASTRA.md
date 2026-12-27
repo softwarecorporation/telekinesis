@@ -628,6 +628,20 @@ fresh pass in 30 of 30 runs. The new build did so in none. Both builds
 kept the correct exit status in all 50 controls per build, including mixed
 results and empty selections. These offline checks add no Astra grades.
 
+## Package scripts hid the same failure
+
+The direct pytest fix missed `npm test` and `bun run test`. When a script
+exited 0, tk checked the command the package manager printed but ignored
+the test runner's summary. [Rotary now checks both](https://github.com/softwarecorporation/rotary/commit/ce0d7d8622501bb147b720acf74868967da0438b).
+
+We ran five alternating CLI pairs per case and package manager with a local
+provider. The previous build reported a fresh pass in all 40 skip-only
+pytest runs across macOS and Linux, and all 20 empty Go runs on macOS.
+The revised build kept the prior failure visible as stale in all 60 cases.
+Both builds reported the correct exit status in all 70 controls per build,
+including mixed runs where some tests ran. Go was unavailable on the Linux
+host. These offline checks add no Astra grades.
+
 ## A successful Go package does not report a test count
 
 In Navidrome retests `navprocfs1` attempt 4 and `navsearch1` attempt 2,
