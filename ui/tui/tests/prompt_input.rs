@@ -151,6 +151,54 @@ fn exec_does_not_replay_tools_after_unexpected_eof() {
 }
 
 #[test]
+fn exec_closes_managed_processes_on_success_and_turn_limit() {
+    use serde_json::json;
+    let tool = |name: &str, arguments: serde_json::Value| {
+        Some(json!({"tool_calls":[{
+            "index":0, "id":name, "type":"function",
+            "function":{"name":name, "arguments":arguments.to_string()}
+        }]}))
+    };
+    for finished in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let mut replies = vec![
+            tool(
+                "exec",
+                json!({
+                    "action":"spawn", "program":"/bin/sh",
+                    "args":["-c", "echo $$ > child.pid; exec sleep 10"]
+                }),
+            ),
+            // Wait for the program to start before ending the turn.
+            tool(
+                "bash",
+                json!({
+                    "command":"while [ ! -s child.pid ]; do sleep 0.01; done; cp child.pid ready",
+                    "timeout":3
+                }),
+            ),
+        ];
+        if finished {
+            replies.push(Some(json!({"content":"finished"})));
+        }
+        let turns = replies.len();
+        let (output, requests) = fake_exec(home.path(), turns, replies);
+        assert_eq!(requests, turns, "{output:?}");
+        assert_eq!(output.status.success(), finished, "{output:?}");
+        let pid = std::fs::read_to_string(home.path().join("ready")).unwrap();
+        let probe = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap();
+        assert!(
+            !probe.status.success(),
+            "child {} outlived tk exec",
+            pid.trim()
+        );
+    }
+}
+
+#[test]
 fn exec_requires_a_final_answer_after_tools() {
     use serde_json::json;
     let tool = |text: &str| {

@@ -348,6 +348,9 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         Some(status) => rt.block_on(status.during("Thinking", work)),
         None => rt.block_on(work),
     };
+    // A one-shot host has no next turn to wait on a managed process. Error exits
+    // skip destructors, so close the registry before handling either outcome.
+    let cleanup = agent.exec.shutdown();
     #[cfg(feature = "pi-compat")]
     if let Some(runtime) = pi_extensions {
         runtime.shutdown()?;
@@ -359,6 +362,14 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         }
         snapshot
     };
+    if let Err(error) = cleanup {
+        let message = format!("exec process cleanup unconfirmed: {error}");
+        let message = match result {
+            Ok(()) => message,
+            Err(cause) => format!("{cause}; {message}"),
+        };
+        exec_failure(json, &message, Some(usage()));
+    }
     if let Err(error) = result {
         exec_failure(json, &error.to_string(), Some(usage()));
     }

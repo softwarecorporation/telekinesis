@@ -57,6 +57,10 @@ Default non-TTY / `tk exec` is yolo (`AlwaysAllow`); `--no-yolo` denies
 Ask-class tools. `--model` overrides the first configured provider's default
 model (used by the AVO loop in [AVO.md](AVO.md)).
 
+Before returning, `tk exec` stops any programs it still manages through the
+`exec` tool, even if the turn failed. It reports an error if it cannot confirm
+cleanup. Use a service manager for programs that must outlive the CLI.
+
 `tk acp` is the Agent Client Protocol host: JSON-RPC 2.0, one request per
 stdin line, one response per stdout line. Methods: `initialize`,
 `session/new`, `session/list`, `session/prompt`, `session/cancel`. Same
