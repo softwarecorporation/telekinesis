@@ -95,6 +95,29 @@ fn exec_failure(json: bool, message: &str, usage: Option<serde_json::Value>) -> 
     std::process::exit(1);
 }
 
+async fn await_prompt(
+    work: impl std::future::Future<Output = Result<(), String>>,
+    mut inspection: tokio::sync::mpsc::Receiver<String>,
+    cancel_and_retry: impl FnOnce(),
+) -> Result<(), String> {
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        Some(error) = inspection.recv() => {
+            // The one-shot host has no operator to resume an exhausted inspection.
+            // Wake the existing process owner once; never start a new prompt.
+            cancel_and_retry();
+            let message = format!("process inspection failed after retries: {error}");
+            Err(match tokio::time::timeout(Duration::from_secs(1), work).await {
+                Ok(Ok(())) => message,
+                Ok(Err(cause)) => format!("{cause}; {message}"),
+                Err(_) => format!("{message}; cleanup timed out"),
+            })
+        }
+        result = &mut work => result,
+    }
+}
+
 #[cfg(unix)]
 fn stdin_has_input() -> std::io::Result<bool> {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
@@ -334,26 +357,43 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     }
 
     sync_prewalk_model(&mut agent);
-    agent.exec.settlement_control().set_bash_inspection_backoff(
+    let settlement = agent.exec.settlement_control();
+    let cancellation = agent.cancellation_handle();
+    let (notify, inspection) = tokio::sync::mpsc::channel(1);
+    settlement.set_bash_inspection_backoff(
         &[
             Duration::ZERO,
             Duration::from_millis(250),
             Duration::from_secs(1),
         ],
-        |error| eprintln!("· process cleanup still unconfirmed after retries; waiting: {error}"),
+        move |error| {
+            let _ = notify.try_send(error);
+        },
     );
     // rx4 retries individual requests. Replaying the prompt can repeat completed tools.
-    let work = agent.prompt(&prompt);
+    let work = await_prompt(
+        async { agent.prompt(&prompt).await.map_err(|e| e.to_string()) },
+        inspection,
+        || {
+            cancellation.cancel();
+            settlement.retry();
+        },
+    );
     let result = match &progress {
         Some(status) => rt.block_on(status.during("Thinking", work)),
         None => rt.block_on(work),
     };
     // A one-shot host has no next turn to wait on a managed process. Error exits
     // skip destructors, so close the registry before handling either outcome.
-    let cleanup = agent.exec.shutdown();
+    let mut failures = result.err().into_iter().collect::<Vec<_>>();
+    if let Err(error) = agent.exec.shutdown() {
+        failures.push(format!("exec process cleanup unconfirmed: {error}"));
+    }
     #[cfg(feature = "pi-compat")]
     if let Some(runtime) = pi_extensions {
-        runtime.shutdown()?;
+        if let Err(error) = runtime.shutdown() {
+            failures.push(format!("extension shutdown failed: {error}"));
+        }
     }
     let usage = || {
         let mut snapshot = model_mode.usage.snapshot();
@@ -362,16 +402,8 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         }
         snapshot
     };
-    if let Err(error) = cleanup {
-        let message = format!("exec process cleanup unconfirmed: {error}");
-        let message = match result {
-            Ok(()) => message,
-            Err(cause) => format!("{cause}; {message}"),
-        };
-        exec_failure(json, &message, Some(usage()));
-    }
-    if let Err(error) = result {
-        exec_failure(json, &error.to_string(), Some(usage()));
+    if !failures.is_empty() {
+        exec_failure(json, &failures.join("; "), Some(usage()));
     }
 
     // rx4 can return Ok after the last allowed tool round. Only the transcript
@@ -581,6 +613,34 @@ fn missing_provider_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn exhausted_inspection_wakes_the_original_prompt_and_preserves_both_errors() {
+        let (notify, inspection) = tokio::sync::mpsc::channel(1);
+        let (retry, resumed) = tokio::sync::oneshot::channel();
+        let work = async {
+            notify.try_send("inspection unavailable".into()).unwrap();
+            resumed.await.unwrap();
+            Err("prompt cancelled".into())
+        };
+        let result = await_prompt(work, inspection, || retry.send(()).unwrap()).await;
+        let error = result.unwrap_err();
+        assert!(error.contains("inspection unavailable"));
+        assert!(error.contains("prompt cancelled"));
+    }
+
+    #[tokio::test]
+    async fn unresolved_inspection_cannot_hold_the_cli_open() {
+        let (notify, inspection) = tokio::sync::mpsc::channel(1);
+        notify.try_send("still waiting".into()).unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            await_prompt(std::future::pending(), inspection, || {}),
+        )
+        .await
+        .expect("the CLI must stop waiting even if the retry never settles");
+        assert!(result.unwrap_err().contains("cleanup timed out"));
+    }
 
     #[test]
     fn provider_filter_preserves_aliases_display_names_and_unpinned_fallback() {
