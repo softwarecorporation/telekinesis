@@ -13,7 +13,7 @@ import subprocess as sp
 import sys
 import time
 
-from meter import ASTRA, EFFORT, MODEL, ROOT, serve
+from meter import ASTRA, EFFORT, MODEL, ROOT, ledger_path, serve
 
 LOCAL = 'config_fix csv2json dedupe_emails fizzbuzz logparse median_fix rename_refactor wordfreq diffu expr_eval formula lru_ttl mdtable rate_fix refactor_statsapp todo_feature'.split()
 TERMINAL = 'ontology-kg-querying session-window-debug sound-change-cascade wal-recovery-ordering cancel-async-tasks constraints-scheduling'.split()
@@ -153,6 +153,7 @@ if __name__ == '__main__':
     if not args.live:
         print(json.dumps(jobs))
     else:
+        ledger_path(ROOT)
         if not os.getenv('TK_BENCH_OPENAI_API_KEY'):
             parser.error('missing dedicated key')
         from setup import check_exclusion

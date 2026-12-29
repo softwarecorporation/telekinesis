@@ -1,6 +1,7 @@
 """Generate offline Astra patches and replay them through Pier or Harbor."""
 import argparse
 import concurrent.futures as futures
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -9,9 +10,10 @@ import random
 import shutil
 import sqlite3
 import subprocess as sp
+import tempfile
 import tomllib
 
-from meter import ASTRA, EFFORT, MODEL, ROOT
+from meter import ASTRA, EFFORT, MODEL, ROOT, ledger_path
 from run import HERE, digest, execute, output
 from setup import check_exclusion
 
@@ -49,23 +51,37 @@ def trial(args, name, repeat):
         if not stats.exists():
             if args.grade_only:
                 return
+            ledger = ledger_path(ROOT).as_uri() + '?mode=ro'
+            with closing(sqlite3.connect(ledger, uri=True)) as db:
+                if db.execute('SELECT 1 FROM calls WHERE trial=?', (label,)).fetchone():
+                    raise RuntimeError(f'{label}: previous spend without a generation record; inspect before retry')
+            if any((folder / p).exists() for p in ('interrupted', 'model.patch', 'failed.patch', 'failure.json')):
+                raise RuntimeError(f'{label}: incomplete generation; inspect before retry')
             image = output('docker', 'image', 'inspect', '-f', '{{.Id}}', env['docker_image'])
             binary = {'tk': ROOT / 'bin/candidate', 'candidate': WORK / 'after',
                       'pi': ROOT / 'clients/pi/pi'}.get(name, ROOT / 'clients' / name)
             row = dict(client=name, repeat=repeat, task=task.name, suite=suite, model=MODEL,
                        effort=EFFORT, image=image, binary=digest(binary), prompt=digest(task / 'instruction.md'),
                        scripts={p: digest(HERE / (p + '.py')) for p in ('official','clients','run','meter','bridge')})
-            with sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True) as db:
-                if db.execute('SELECT 1 FROM calls WHERE trial=?', (label,)).fetchone():
-                    raise RuntimeError(f'{label}: previous spend without a saved patch; inspect before retry')
-            with (folder / 'manifest.json').open('x') as out:
-                json.dump(row, out)
+            manifest = folder / 'manifest.json'
+            if manifest.exists():
+                if json.loads(manifest.read_text()) != row:
+                    raise RuntimeError(f'{label}: different experiment, choose a new batch name')
+                logs = [path for path in (folder / 'cli.log', folder / 'private.jsonl') if path.exists()]
+                if logs:
+                    archive = Path(tempfile.mkdtemp(dir=folder, prefix='startup-'))
+                    for path in logs:
+                        path.rename(archive / path.name)
+            else:
+                with manifest.open('x') as out:
+                    json.dump(row, out)
             mounts = ['-v', f'{WORK}/lib:/lib/aarch64-linux-gnu:ro', '-v', f'{ROOT}/clients:/opt/clients:ro']
             if name in ('tk', 'candidate'):
                 mounts += ['-v', f'{binary}:/opt/bin/{name}:ro']
             container = output('docker', 'run', '-d', '--network=none', '--security-opt=no-new-privileges',
                                '--pids-limit=512', f"--cpus={env['cpus']}", f"--memory={env['memory_mb']}m",
                                f"--memory-swap={env['memory_mb']}m", *mounts, '--entrypoint', 'sleep', image, 'infinity')
+            captured = True  # Setup failures have no inference work to recover.
             try:
                 cmd = ['docker', 'exec', '-w', '/app', container]
                 output(*cmd, 'ln', '-s', '/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1', '/lib/ld-linux-aarch64.so.1')
@@ -87,7 +103,26 @@ def trial(args, name, repeat):
                     raise RuntimeError('dirty starting tree')
                 spec = dict(prompt=(task / 'instruction.md').read_text(), cwd='/app')
                 print('start', label, flush=True)
-                row.update(execute(container, spec, name, label, folder, int(config['agent']['timeout_sec'])))
+                captured = False
+                try:
+                    row.update(execute(container, spec, name, label, folder, int(config['agent']['timeout_sec'])))
+                except BaseException as error:
+                    with closing(sqlite3.connect(ledger, uri=True)) as db:
+                        calls, charge = db.execute('SELECT count(*), sum(charge) FROM calls WHERE trial=?',
+                                                   (label,)).fetchone()
+                    if calls:
+                        # Preserve even uncommitted files for inspection, never for scoring.
+                        failed = folder / 'failed.patch'
+                        output(*cmd, 'git', 'add', '-A')
+                        with failed.open('xb') as out:
+                            sp.run([*cmd, 'git', 'diff', '--binary', '--cached', base], stdout=out,
+                                   check=True, timeout=300)
+                        row.update(base=base, error=type(error).__name__, calls=calls, charge=charge,
+                                   patch_sha256=digest(failed), patch_bytes=failed.stat().st_size)
+                        with (folder / 'failure.json').open('x') as out:
+                            json.dump(row, out)
+                    captured = True
+                    raise
                 if suite == 'pro':
                     output(*cmd, 'git', 'add', '-A')
                 diff = ['--cached', base] if suite == 'pro' else [base, 'HEAD']
@@ -95,9 +130,13 @@ def trial(args, name, repeat):
                     sp.run([*cmd, 'git', 'diff', '--binary', *diff], stdout=out, check=True, timeout=300)
                 row.update(base=base, patch_sha256=digest(patch), patch_bytes=patch.stat().st_size)
                 stats.write_text(json.dumps(row))
+                captured = True
                 print('captured', label, row['calls'], row['exit'], row['patch_bytes'], flush=True)
             finally:
-                output('docker', 'rm', '-f', container)
+                if captured:
+                    output('docker', 'rm', '-f', container)
+                else:
+                    print('capture failed; retained container for recovery:', label, container, flush=True)
         if not args.generate_only:
             from official_grade import grade
             row = json.loads(stats.read_text())

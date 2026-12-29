@@ -8,16 +8,21 @@ import sqlite3
 
 ASTRA = os.environ.get('TK_BENCH_ASTRA') == '1'
 ROOT = Path(os.environ.get('TK_BENCH_ROOT', Path('.amp/in/luna').resolve()))
-if not ROOT.is_absolute() or (ASTRA and 'TK_BENCH_ROOT' not in os.environ):
-    raise ValueError('TK_BENCH_ROOT must be an absolute ledger directory')
-if ASTRA and not (ROOT / 'usage.db').is_file():
-    raise FileNotFoundError(ROOT / 'usage.db')
 MODEL = 'gpt-6.3-astra' if ASTRA else 'gpt-6-luna'
 EFFORT = 'medium' if ASTRA else 'none'
 LUNA_CAP = 25_000_000  # microdollars
 # Even charging Astra's full 1,050,000 context as writes plus 8192 output
 # tokens at long rates costs at most $21.49152.
 RESERVE = 22_000_000 if ASTRA else 500_000
+
+
+def ledger_path(root):
+    if not root.is_absolute() or (ASTRA and 'TK_BENCH_ROOT' not in os.environ):
+        raise ValueError('TK_BENCH_ROOT must be an absolute ledger directory')
+    ledger = root / 'usage.db'
+    if ASTRA and not ledger.is_file():
+        raise FileNotFoundError(ledger)
+    return ledger
 
 
 def has_breakpoint(value):
@@ -170,7 +175,7 @@ def forward(db, trial, path, body, log):
 
 
 def serve(proc, trial, directory):
-    ledger = ROOT / 'usage.db'
+    ledger = ledger_path(ROOT)
     if ASTRA:
         db = sqlite3.connect(ledger.as_uri() + '?mode=rw', uri=True, timeout=30)
     else:

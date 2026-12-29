@@ -6,7 +6,9 @@ import fcntl
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -247,6 +249,72 @@ class ProtocolTests(unittest.TestCase):
 
 
 class AstraReportTests(unittest.TestCase):
+    def test_only_unbilled_setup_can_retry_and_failed_work_is_not_graded(self):
+        with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
+            import official
+
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            (root / "after").write_bytes(b"test client")
+            (root / "instruction.md").write_text("offline fixture")
+            (root / "task.toml").write_text('''
+[task]
+name = "swebench-pro/example"
+[environment]
+docker_image = "ghcr.io/scaleapi/swe-bench_pro-v2:example"
+cpus = 1
+memory_mb = 128
+[agent]
+network_mode = "no-network"
+timeout_sec = 10
+''')
+            with sqlite3.connect(root / "usage.db") as db:
+                db.execute("CREATE TABLE calls (trial, charge)")
+            args = SimpleNamespace(batch="check", task=root, grade_only=False, generate_only=True)
+            folder = root / "runs" / f"check.pro.{root.name}.candidate.1"
+            image = "fixture"
+
+            def docker(*argv):
+                if argv[1] == "image":
+                    return image
+                if argv[1] == "run":
+                    return "container"
+                if "rev-parse" in argv:
+                    return "base"
+                return ""
+
+            def fail(*argv):
+                log = folder / "cli.log"
+                with log.open("x") as stream:
+                    stream.write("startup")
+                if not list(folder.glob("startup-*")):
+                    raise RuntimeError("setup")
+                with db:
+                    db.execute("INSERT INTO calls VALUES (?, 17)", (folder.name,))
+                raise RuntimeError("provider")
+
+            def diff(argv, *, stdout, **kwargs):
+                stdout.write(b"recovered bytes")
+
+            with patch.multiple(official, ROOT=root, WORK=root, output=docker, execute=fail), \
+                    patch.object(official.sp, "run", diff), patch.dict(os.environ, TK_BENCH_ROOT=tmp):
+                with self.assertRaisesRegex(RuntimeError, "setup"):
+                    official.trial(args, "candidate", 1)
+                image = "replaced"
+                with self.assertRaisesRegex(RuntimeError, "different experiment"):
+                    official.trial(args, "candidate", 1)
+                image = "fixture"
+                with self.assertRaisesRegex(RuntimeError, "provider"):
+                    official.trial(args, "candidate", 1)
+                self.assertEqual(next(folder.glob("startup-*/cli.log")).read_text(), "startup")
+                self.assertEqual((folder / "failed.patch").read_bytes(), b"recovered bytes")
+                self.assertEqual(json.loads((folder / "failure.json").read_text())["charge"], 17)
+                self.assertFalse((folder / "generation.json").exists())
+                self.assertFalse((folder / "result.json").exists())
+                with self.assertRaisesRegex(RuntimeError, "previous spend"):
+                    official.trial(args, "candidate", 1)
+            db.close()
+
     def test_pro_pass_requires_matching_reward_and_all_required_tests(self):
         with patch.object(sys, "path", [str(Path(__file__).parent / "luna"), *sys.path]):
             from official_grade import verified_trial
@@ -464,6 +532,7 @@ class AstraReportTests(unittest.TestCase):
                     )
                     result = subprocess.run(
                         [sys.executable, "-B", script, "--results", path],
+                        env=dict(os.environ, TK_BENCH_ASTRA="1", TK_BENCH_ROOT=folder),
                         capture_output=True,
                         text=True,
                     )

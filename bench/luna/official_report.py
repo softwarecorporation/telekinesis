@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 from statistics import mean
 
+from meter import ledger_path
 from official import CLIENTS, WORK
 from official_grade import required_tests, verified_trial
 from panel import DEEP, PRO, interrupted
@@ -26,7 +27,7 @@ def nanodollars(n, out, cached, *, long_context):
 
 
 def read(batch, *, include_interruptions=False):
-    with closing(sqlite3.connect((ROOT / 'usage.db').as_uri() + '?mode=ro', uri=True)) as db:
+    with closing(sqlite3.connect(ledger_path(ROOT).as_uri() + '?mode=ro', uri=True)) as db:
         for marker in sorted((WORK / 'runs').glob(f'{batch}.*/interrupted')):
             if interrupted(marker.parent):
                 if include_interruptions:
