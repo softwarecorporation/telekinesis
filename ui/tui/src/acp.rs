@@ -5,15 +5,17 @@
 //! `session/cancel`, `session/list`) so IDE clients keep the same handshake.
 
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures::{stream::FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
-use rx4::agent::Agent;
+use rx4::agent::{Agent, CancellationHandle};
 use rx4::provider::Role;
 use rx4::ModelRegistry;
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
 use crate::exec::{pick_configured_provider, resolve_exec_effort};
@@ -36,6 +38,7 @@ pub struct AcpSession {
     pub id: String,
     pub cancelled: bool,
     pub turns: usize,
+    cancellation: CancellationHandle,
     agent: Arc<tokio::sync::Mutex<Agent>>,
 }
 
@@ -78,14 +81,15 @@ impl AcpHost {
 
     fn handle_session_new(&self, id: Value) -> Value {
         let sid = Uuid::new_v4().to_string();
-        let agent = Arc::new(tokio::sync::Mutex::new((self.spawn)()));
+        let agent = (self.spawn)();
         self.sessions.lock().insert(
             sid.clone(),
             AcpSession {
                 id: sid.clone(),
                 cancelled: false,
                 turns: 0,
-                agent,
+                cancellation: agent.cancellation_handle(),
+                agent: Arc::new(tokio::sync::Mutex::new(agent)),
             },
         );
         ok_response(id, json!({ "sessionId": sid }))
@@ -115,6 +119,7 @@ impl AcpHost {
         let mut sessions = self.sessions.lock();
         if let Some(s) = sessions.get_mut(sid) {
             s.cancelled = true;
+            s.cancellation.cancel();
             ok_response(id, json!({ "cancelled": true }))
         } else {
             error_response(id, -32001, &format!("unknown session: {sid}"))
@@ -135,6 +140,15 @@ impl AcpHost {
             return error_response(id, -32602, "prompt required");
         }
         let agent = {
+            let sessions = self.sessions.lock();
+            let Some(session) = sessions.get(sid) else {
+                return error_response(id, -32001, &format!("unknown session: {sid}"));
+            };
+            session.agent.clone()
+        };
+
+        let mut agent = agent.lock().await;
+        {
             let mut sessions = self.sessions.lock();
             let Some(session) = sessions.get_mut(sid) else {
                 return error_response(id, -32001, &format!("unknown session: {sid}"));
@@ -143,20 +157,13 @@ impl AcpHost {
                 return error_response(id, -32002, "session cancelled");
             }
             session.turns += 1;
-            session.agent.clone()
-        };
-
-        let mut agent = agent.lock().await;
-        match agent.prompt(prompt).await {
+        }
+        let result = agent.prompt(prompt).await;
+        if self.sessions.lock()[sid].cancelled {
+            return error_response(id, -32002, "session cancelled");
+        }
+        match result {
             Ok(()) => {
-                if self
-                    .sessions
-                    .lock()
-                    .get(sid)
-                    .is_some_and(|session| session.cancelled)
-                {
-                    return error_response(id, -32002, "session cancelled");
-                }
                 let (content, message_count) = {
                     let msgs = agent.messages.read();
                     let content = msgs
@@ -181,16 +188,21 @@ impl AcpHost {
     }
 
     pub async fn handle_request(&self, request: &Value) -> Option<Value> {
-        let id = request.get("id").cloned()?;
         let method = request.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        let params = &request["params"];
+        let Some(id) = request.get("id").cloned() else {
+            if method == "session/cancel" {
+                self.handle_session_cancel(Value::Null, params);
+            }
+            return None;
+        };
 
         Some(match method {
             "initialize" => self.handle_initialize(id),
             "session/new" => self.handle_session_new(id),
             "session/list" => self.handle_session_list(id),
-            "session/cancel" => self.handle_session_cancel(id, &params),
-            "session/prompt" => self.handle_session_prompt(id, &params).await,
+            "session/cancel" => self.handle_session_cancel(id, params),
+            "session/prompt" => self.handle_session_prompt(id, params).await,
             "" => error_response(id, -32600, "method required"),
             other => error_response(id, -32601, &format!("method not found: {other}")),
         })
@@ -305,16 +317,38 @@ pub fn run_acp(parsed: AcpArgs) -> anyhow::Result<()> {
     let host = build_stdio_host(&rt, &parsed);
     eprintln!("tk acp — JSON-RPC on stdin/stdout (initialize, session/*)");
 
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(response) = rt.block_on(host.handle_line(&line)) {
-            writeln!(stdout, "{response}")?;
-            stdout.flush()?;
+    rt.block_on(serve(
+        &host,
+        BufReader::new(tokio::io::stdin()),
+        std::io::stdout(),
+    ))
+}
+
+async fn serve(
+    host: &AcpHost,
+    input: impl AsyncBufRead + Unpin,
+    mut output: impl Write,
+) -> anyhow::Result<()> {
+    let mut lines = input.lines();
+    let mut pending = FuturesUnordered::new();
+    let mut eof = false;
+    while !eof || !pending.is_empty() {
+        tokio::select! {
+            // Start each request before reading another, but keep reading during prompts.
+            biased;
+            Some(response) = pending.next(), if !pending.is_empty() => {
+                if let Some(response) = response {
+                    writeln!(output, "{response}")?;
+                    output.flush()?;
+                }
+            }
+            line = lines.next_line(), if !eof => match line? {
+                Some(line) if !line.trim().is_empty() => {
+                    pending.push(async move { host.handle_line(&line).await });
+                }
+                Some(_) => {}
+                None => eof = true,
+            }
         }
     }
     Ok(())
@@ -527,12 +561,15 @@ mod tests {
 
         async fn stream(
             &self,
-            _messages: &[rx4::provider::Message],
+            messages: &[rx4::provider::Message],
             _system: &Option<String>,
             _model: &str,
             _tools: &[Value],
             _reasoning_effort: Option<&str>,
         ) -> Result<rx4::provider::StreamResult, rx4::provider::ProviderError> {
+            if messages.last().is_some_and(|m| m.content == "wait") {
+                return Ok(Box::new(futures::stream::pending()));
+            }
             Ok(Box::new(futures::stream::iter([
                 Ok(rx4::provider::StreamEvent::Delta("ok".into())),
                 Ok(rx4::provider::StreamEvent::Done),
@@ -566,6 +603,28 @@ mod tests {
             }),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn stdio_cancel_notification_interrupts_pending_prompt_without_reply() {
+        let host = scripted_host();
+        let sid = new_session(&host, 1).await;
+        let turn =
+            json!({"id":2,"method":"session/prompt","params":{"sessionId":sid,"prompt":"wait"}});
+        let cancel = json!({"method":"session/cancel","params":{"sessionId":sid}});
+        let input = format!("{turn}\n{cancel}\n");
+        let mut output = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            serve(&host, input.as_bytes(), &mut output),
+        )
+        .await
+        .expect("cancel must unblock the provider stream")
+        .unwrap();
+        assert_eq!(host.sessions.lock()[&sid].turns, 1);
+        let response: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(response["id"], 2);
+        assert_eq!(response["error"]["code"], -32002);
     }
 
     #[tokio::test]

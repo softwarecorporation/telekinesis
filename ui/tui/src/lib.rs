@@ -1,7 +1,10 @@
 #[cfg(feature = "acp")]
 pub mod acp;
+#[cfg(feature = "acp")]
+mod acp_client;
 pub mod apikey;
 pub mod app;
+mod auto;
 pub mod channel_approver;
 pub mod claude_oauth;
 pub mod cli;
@@ -31,5 +34,6 @@ pub mod providers;
 pub mod slash;
 pub mod tools;
 pub mod tui;
+pub mod usage;
 
 pub use cli::run;

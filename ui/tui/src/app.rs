@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -7,7 +7,7 @@ use crepuscularity_tui::ratatui::text::Line;
 use crepuscularity_tui::{Template, TemplateContext, TemplateValue};
 use futures::StreamExt;
 use parking_lot::Mutex as ParkingMutex;
-use rx4::agent::{Agent, AgentError, CancellationHandle, Event as Rx4Event, ToolSource};
+use rx4::agent::{Agent, AgentError, Event as Rx4Event, ToolSource};
 use rx4::permissions::{Decision, PlanDecision, PlanProposal};
 use rx4::provider::{Provider, Role};
 use rx4::subagent::{SubagentManager, SubagentStatus};
@@ -54,7 +54,7 @@ pub(crate) const MODELS_REFRESH_HINT: std::time::Duration = std::time::Duration:
 
 /// (command, description) — pi-style autocomplete shows the description next
 /// to each command name.
-pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
+pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/login", "sign in with a provider"),
     ("/providers", "browse and configure providers"),
     ("/provider", "alias for /providers"),
@@ -96,6 +96,9 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
     ("/todo", "read or append .tasks/TODO.md"),
     ("/todos", "show the agent's todo list"),
     ("/memory", "search MEMORY.md and memory/*.md"),
+    ("/changes", "preview file undo: /changes [restore] [count]"),
+    ("/undo", "undo eligible file changes: /undo [count]"),
+    ("/restore", "redo undone file changes: /restore [count]"),
     ("/clear", "clear messages and reset cost"),
     ("/cost", "show cost breakdown"),
     ("/usage", "local request/token totals per provider"),
@@ -106,6 +109,7 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 27] = [
     ("/help", "list commands and keys"),
     ("/quit", "quit"),
     ("/exit", "quit"),
+    ("/queue", "list, undo, clear or resume paused follow-ups"),
 ];
 
 pub(crate) fn slash_description(command: &str) -> &'static str {
@@ -463,9 +467,13 @@ fn close_streaming_assistant(messages: &mut [ChatMessage]) {
 }
 
 fn open_assistant_after_tools(messages: &mut Vec<ChatMessage>) {
-    if messages.last().is_some_and(|message| {
-        message.role == "assistant" && message.is_streaming && !message.is_tool
-    }) {
+    // Steering and /queue can add rows in the middle of a streamed reply.
+    if messages
+        .iter()
+        .rev()
+        .find(|m| m.is_tool || m.role == "assistant")
+        .is_some_and(|m| m.is_streaming && !m.is_tool)
+    {
         return;
     }
     close_streaming_assistant(messages);
@@ -553,6 +561,7 @@ pub(crate) struct App {
     pub(crate) provider_choice: usize,
     pub(crate) busy: bool,
     pub(crate) auto_scroll: bool,
+    pub(crate) scroll_offset: usize,
     pub(crate) input_history: Vec<String>,
     pub(crate) history_index: Option<usize>,
     pub(crate) history_draft: String,
@@ -589,7 +598,8 @@ pub(crate) struct App {
     pub(crate) context_tokens: usize,
     pub(crate) context_window: usize,
     pub(crate) agent: Option<Arc<Mutex<Agent>>>,
-    pub(crate) cancellation: Option<CancellationHandle>,
+    pub(crate) steering: Option<Steering>,
+    stop_prompt: Option<tokio::sync::oneshot::Sender<()>>,
     pub(crate) cancellation_requested: bool,
     pub(crate) event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<AppEvent>>,
     pub(crate) approval_rx: Option<std::sync::mpsc::Receiver<PendingApproval>>,
@@ -598,6 +608,16 @@ pub(crate) struct App {
     pub(crate) auto_plan_rx: Option<tokio::sync::mpsc::UnboundedReceiver<PendingPlanApproval>>,
     pub(crate) active_plan: Vec<String>,
     pub(crate) approval_mode: Option<ApprovalMode>,
+    pub(crate) usage: crate::model_mode::UsageLedger,
+    pub(crate) separate_child_model: bool,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_command: Option<crate::slash::PendingExtensionCommand>,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_dialog: Option<crate::pi::extensions::UiRequest>,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_dialog_input: String,
+    #[cfg(feature = "pi-compat")]
+    pub(crate) pi_dialog_choice: usize,
     /// Interactive `/config` menu state.
     pub(crate) config: crate::config_menu::ConfigMenu,
     /// Searchable provider/API-key catalog, distinct from runtime config.
@@ -614,6 +634,7 @@ pub(crate) struct App {
     /// Fully-qualified MCP tool names registered at startup (`mcp__server__tool`).
     pub(crate) mcp_tools: Vec<String>,
     pub(crate) mcp_connecting: bool,
+    pub(crate) pending_mcp_prompt: Option<String>,
     /// True while background provider setup is still connecting; prompts
     /// submitted in this window are queued instead of erroring.
     pub(crate) providers_connecting: bool,
@@ -630,8 +651,9 @@ pub(crate) struct App {
     /// Model preferred by prefs, applied once providers connect.
     #[allow(dead_code)]
     pub(crate) pending_model: Option<String>,
-    /// Prompts submitted before providers connected, flushed in order on ready.
-    pub(crate) queued_prompts: Vec<String>,
+    /// Pending prompts stay out of history and Pi until rx4 records them.
+    pub(crate) queued_prompts: VecDeque<String>,
+    pub(crate) queue_paused: bool,
     pub(crate) subagent_manager: Option<Arc<ParkingMutex<SubagentManager>>>,
     pub(crate) project: String,
     pub(crate) branch: String,
@@ -640,10 +662,26 @@ pub(crate) struct App {
     pub(crate) session: Option<(PiSession, PathBuf)>,
 }
 
+// The agent mutex is held throughout prompt(). Only rx4 can safely decide
+// when all results for an assistant's tool calls have been recorded.
+pub(crate) struct Steering {
+    handle: rx4::agent::SteeringHandle,
+    cancellation: rx4::agent::CancellationHandle,
+}
+
+impl Steering {
+    pub(crate) fn new(agent: &Agent) -> Self {
+        Self {
+            handle: agent.steering_handle(),
+            cancellation: agent.cancellation_handle(),
+        }
+    }
+}
+
 pub(crate) enum AppEvent {
     Rx4(Rx4Event),
-    #[cfg(feature = "pi-compat")]
-    PersistBackgroundMessage(rx4::provider::Message),
+    UserPrompt(String),
+    BackgroundMessage(rx4::provider::Message),
     Error(String),
     PromptFailed {
         prompt: String,
@@ -662,7 +700,13 @@ pub(crate) enum AppEvent {
     },
     #[allow(dead_code)]
     ProvidersReady(Vec<(ConfiguredProvider, String)>),
-    Idle,
+    Idle {
+        retained_backups: Vec<PathBuf>,
+    },
+}
+
+pub(crate) fn backup_warning(path: &std::path::Path) -> String {
+    format!("Retained backup (inspect before deleting): {path:?}")
 }
 
 pub(crate) type PendingPlanApproval = (PlanProposal, tokio::sync::oneshot::Sender<PlanDecision>);
@@ -686,6 +730,7 @@ impl App {
             provider_choice: 0,
             busy: false,
             auto_scroll: true,
+            scroll_offset: 0,
             input_history: load_history(),
             history_index: None,
             history_draft: String::new(),
@@ -716,7 +761,8 @@ impl App {
             context_tokens: 0,
             context_window: 128_000,
             agent: None,
-            cancellation: None,
+            steering: None,
+            stop_prompt: None,
             cancellation_requested: false,
             event_rx: None,
             approval_rx: None,
@@ -724,6 +770,16 @@ impl App {
             auto_plan_rx: None,
             active_plan: Vec::new(),
             approval_mode: None,
+            usage: crate::model_mode::UsageLedger::default(),
+            separate_child_model: false,
+            #[cfg(feature = "pi-compat")]
+            pi_command: None,
+            #[cfg(feature = "pi-compat")]
+            pi_dialog: None,
+            #[cfg(feature = "pi-compat")]
+            pi_dialog_input: String::new(),
+            #[cfg(feature = "pi-compat")]
+            pi_dialog_choice: 0,
             config: crate::config_menu::ConfigMenu::default(),
             provider_menu: crate::provider_menu::ProviderMenu::default(),
             login_menu: crate::login_menu::LoginMenu::default(),
@@ -733,13 +789,15 @@ impl App {
             agent_mode: "coding".to_string(),
             mcp_tools: Vec::new(),
             mcp_connecting: false,
+            pending_mcp_prompt: None,
             providers_connecting: false,
             models_refreshing_until: None,
             provider_models: HashMap::new(),
             model_provider: None,
             todos: TodoState::default(),
             pending_model: None,
-            queued_prompts: Vec::new(),
+            queued_prompts: VecDeque::new(),
+            queue_paused: false,
             subagent_manager: None,
             project: project_name(),
             branch: "-".to_string(),
@@ -925,6 +983,7 @@ impl App {
         let pasted: String = pasted
             .replace("\r\n", "\n")
             .replace('\r', "\n")
+            .replace('\t', "    ")
             .chars()
             .filter(|character| *character == '\n' || !character.is_control())
             .collect();
@@ -939,8 +998,7 @@ impl App {
         } else {
             self.insert_at_cursor(&pasted);
         }
-        self.file_suggestions.clear();
-        self.pending_file_query = None;
+        self.dismiss_suggestions();
     }
 
     pub(crate) fn insert_newline(&mut self) {
@@ -1024,6 +1082,8 @@ impl App {
                 self.plan_prompt = true;
                 self.plan_rows = bounded_plan_preview(&proposal);
                 self.plan_respond = Some(respond);
+                self.auto_scroll = false;
+                self.scroll_offset = 0;
             }
         }
         if let Some(rx) = self.auto_plan_rx.as_mut() {
@@ -1056,11 +1116,27 @@ impl App {
         }
         self.plan_prompt = false;
         self.plan_rows.clear();
+        self.auto_scroll = true;
+        self.scroll_offset = 0;
     }
 
     pub(crate) fn cancel_turn(&mut self) {
+        self.clear_queue();
         if !self.busy {
             return;
+        }
+        if self.pending_mcp_prompt.take().is_some() {
+            self.busy = false;
+            self.cancellation_requested = true;
+            return;
+        }
+        self.cancellation_requested = true;
+        if let Some(stop) = self.stop_prompt.take() {
+            let _ = stop.send(());
+        }
+        if let Some(steering) = &self.steering {
+            steering.handle.take_pending();
+            steering.cancellation.cancel();
         }
         if self.permission_prompt {
             self.resolve_permission(false);
@@ -1074,10 +1150,6 @@ impl App {
         if self.plan_prompt {
             self.resolve_plan(false);
         }
-        self.cancellation_requested = true;
-        if let Some(cancellation) = &self.cancellation {
-            cancellation.cancel();
-        }
         for message in &mut self.messages {
             message.is_streaming = false;
         }
@@ -1089,35 +1161,16 @@ impl App {
             .is_some_and(|mode| mode.is_bypass())
     }
 
-    /// Switch the tool gate between ask and bypass. Only explicit requests
-    /// (`TK_TOOL_APPROVAL=bypass`, `/approvals`) call this; the change is
-    /// announced in the transcript and shown in the status line.
+    /// Switch the session's tool gate without adding transcript noise.
     pub(crate) fn set_tool_approval_bypass(&mut self, bypass: bool) {
         let Some(mode) = &self.approval_mode else {
             crate::providers::push_system_message(self, "No tool approval gate in this session.");
             return;
         };
         mode.set_bypass(bypass);
-        crate::providers::push_system_message(
-            self,
-            if bypass {
-                "Tool approval BYPASSED: every tool call now runs without asking. Use /approvals ask to restore y/n prompts."
-            } else {
-                "Tool approval: ask. Each tool call waits for y (allow) or n (deny)."
-            },
-        );
         if bypass && self.permission_prompt {
             self.resolve_permission(true);
         }
-    }
-
-    pub(crate) fn active_provider_id(&self) -> String {
-        if let Some(provider) = self.providers.get(self.provider_choice) {
-            return provider.id.clone();
-        }
-        telekinesis_router::infer_from_model(&self.model)
-            .map(|spec| spec.id.to_string())
-            .unwrap_or_else(|| "unknown".to_string())
     }
 
     pub(crate) fn refresh_cost(&mut self) {
@@ -1130,14 +1183,234 @@ impl App {
         }
     }
 
+    pub(crate) fn scroll_live(&mut self, direction: isize, width: u16, height: u16) {
+        use crepuscularity_tui::ratatui::widgets::{Paragraph, Wrap};
+
+        let row_height = |text: String| {
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .line_count(width.max(1))
+        };
+        let total: usize = if self.plan_prompt {
+            1 + self
+                .plan_rows
+                .iter()
+                .map(|text| row_height(format!("  {text}")))
+                .sum::<usize>()
+        } else {
+            self.messages
+                .iter()
+                .map(|message| {
+                    let text = if message.is_tool {
+                        format!("| {}\n  {}", message.tool_name, message.content)
+                    } else {
+                        message.content.clone()
+                    };
+                    row_height(text) + 1
+                })
+                .sum()
+        };
+        let visible = usize::from(height.saturating_sub(6)).max(1);
+        let max_offset = total.saturating_sub(visible);
+        let current = if self.auto_scroll {
+            max_offset
+        } else {
+            self.scroll_offset
+        };
+        self.scroll_offset = current
+            .saturating_add_signed(direction * visible as isize)
+            .min(max_offset);
+        self.auto_scroll = self.scroll_offset == max_offset;
+    }
+
+    fn running_subagents(&self) -> impl Iterator<Item = rx4::subagent::SubagentHandle> + '_ {
+        self.subagent_manager
+            .iter()
+            .flat_map(|manager| manager.lock().list())
+            .filter(|handle| {
+                matches!(
+                    handle.status(),
+                    SubagentStatus::Pending | SubagentStatus::Running
+                )
+            })
+    }
+
+    pub(crate) fn inline_height(&self, width: u16, terminal_height: u16) -> u16 {
+        use crepuscularity_tui::ratatui::widgets::{Paragraph, Wrap};
+        #[cfg(feature = "pi-compat")]
+        if self.pi_dialog.is_some() {
+            return terminal_height.clamp(1, 12);
+        }
+        let menu = self.config.open
+            || self.provider_menu.open
+            || self.login_menu.open
+            || self.apikey.open
+            || self.selecting_model
+            || !self.slash_suggestions.is_empty()
+            || !self.file_suggestions.is_empty();
+        if menu || self.plan_prompt {
+            return terminal_height.clamp(1, 12);
+        }
+        let live: usize = self
+            .messages
+            .iter()
+            .map(|message| {
+                Paragraph::new(message.content.clone())
+                    .wrap(Wrap { trim: false })
+                    .line_count(width.max(1))
+                    + usize::from(message.is_tool)
+                    + 1
+            })
+            .sum();
+        let rows = 2
+            + live
+            + usize::from(self.show_header)
+            + self.running_subagents().take(1).count()
+            + if self.permission_prompt { 3 } else { 0 }
+            + if self.busy { 1 } else { 0 }
+            + usize::from(!self.queued_prompts.is_empty())
+            + if !self.todos.items.is_empty() { 2 } else { 0 }
+            + if self.busy && !self.active_plan.is_empty() {
+                2
+            } else {
+                0
+            };
+        (rows.min(usize::from(terminal_height.min(12))) as u16).max(1)
+    }
+
+    /// Keep the selected menu row and the edit caret visible in an inline terminal.
+    /// The draft itself is never truncated; newlines are shown as return markers.
+    pub(crate) fn prepare_frame(&mut self, tpl: &mut Template, width: u16, height: u16) {
+        self.update_template(tpl);
+        // Keep context and Ask visible by clipping model details first.
+        let context = format!(
+            "{}%/{}",
+            self.context_pct,
+            format_tokens(self.context_window)
+        );
+        let reserved = Line::raw(context).width()
+            + 2
+            + if self.approval_mode.is_some() && !self.tool_approval_bypassed() {
+                5
+            } else {
+                0
+            };
+        let status = tpl.context().get_str("model_status");
+        tpl.set(
+            "model_status_width",
+            Line::raw(status)
+                .width()
+                .min(usize::from(width).saturating_sub(reserved)) as i64,
+        );
+        let compact = height < 12;
+        tpl.set("compact", compact);
+        tpl.set("show_header", self.show_header && height >= 3);
+        let prefix = if self.selecting_model { 9 } else { 3 };
+        let available = usize::from(width.saturating_sub(prefix)).max(1);
+        let byte = self.cursor_byte();
+        let before = self.input[..byte].replace('\n', "↵");
+        let after = self.input[byte..].replace('\n', "↵");
+        let mut start = before.len();
+        let mut used = 0;
+        for (index, character) in before.char_indices().rev() {
+            let cells = Line::raw(character.to_string()).width();
+            if used + cells >= available {
+                break;
+            }
+            used += cells;
+            start = index;
+        }
+        let mut end = 0;
+        for (index, character) in after.char_indices() {
+            let cells = Line::raw(character.to_string()).width();
+            if used + cells >= available {
+                break;
+            }
+            used += cells;
+            end = index + character.len_utf8();
+        }
+        tpl.set("input_before", before[start..].to_string());
+        tpl.set("input_after", after[..end].to_string());
+
+        // Catalog/config rows have up to three display lines each. Window the
+        // existing rows around their selection, rather than clipping the choice.
+        for (key, row_height) in [
+            ("provider_rows", 3),
+            ("login_rows", 2),
+            ("config_rows", 2),
+            ("model_rows", 1),
+            ("slash_rows", 1),
+            ("file_rows", 1),
+        ] {
+            let rows = tpl.context().get_list_ref(key);
+            let limit = usize::from(height.saturating_sub(6)).max(1) / row_height;
+            let limit = limit.max(1);
+            let selected = rows
+                .iter()
+                .position(|row| row.get_bool("selected"))
+                .unwrap_or(0);
+            let start = selected.saturating_sub(limit / 2);
+            let visible = rows.iter().skip(start).take(limit).cloned().collect();
+            tpl.set(key, TemplateValue::List(visible));
+        }
+        for key in ["todo_rows", "active_plan_rows", "running_subagents"] {
+            let rows = tpl
+                .context()
+                .get_list_ref(key)
+                .iter()
+                .take(1)
+                .cloned()
+                .collect();
+            tpl.set(key, TemplateValue::List(rows));
+        }
+    }
+
     pub(crate) fn update_template(&mut self, tpl: &mut Template) {
         self.refresh_cost();
+        tpl.set("pi_dialog", false);
+        #[cfg(feature = "pi-compat")]
+        if let Some(dialog) = &self.pi_dialog {
+            tpl.set("pi_dialog", true);
+            let title = dialog.value["title"].as_str().unwrap_or("");
+            let message = dialog.value["message"].as_str().unwrap_or("");
+            tpl.set(
+                "pi_dialog_title",
+                crate::slash::clean_search_text(title, 600),
+            );
+            tpl.set(
+                "pi_dialog_message",
+                crate::slash::clean_search_text(message, 600),
+            );
+            let selection = dialog.value["options"]
+                .as_array()
+                .and_then(|options| options.get(self.pi_dialog_choice))
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let text = match dialog.value["kind"].as_str() {
+                Some("select") => format!(
+                    "‹ {} › · ↑/↓ choose · enter accept · esc cancel",
+                    crate::slash::clean_search_text(selection, 600)
+                ),
+                Some("confirm") => "y confirm · n/esc deny".into(),
+                _ => format!("{}▌ · enter accept · esc cancel", self.pi_dialog_input),
+            };
+            tpl.set("pi_dialog_text", text);
+        }
         tpl.set("input", self.input.clone());
         tpl.set("input_len", self.input.chars().count() as i64);
         let cursor_byte = self.cursor_byte();
         tpl.set("input_before", self.input[..cursor_byte].to_string());
         tpl.set("input_after", self.input[cursor_byte..].to_string());
-        tpl.set("model", self.model_display());
+        let model = self.model_display();
+        let details = format!("{} · {}", self.effort, self.agent_mode);
+        let status = if self.busy {
+            details
+        } else {
+            format!("{model} · {details}")
+        };
+        tpl.set("model", model);
+        tpl.set("model_status_width", Line::raw(&status).width() as i64);
+        tpl.set("model_status", status);
         tpl.set("effort", self.effort.clone());
         tpl.set("input_color", effort_color(&self.effort));
         tpl.set("selecting_model", self.selecting_model);
@@ -1223,7 +1496,25 @@ impl App {
         tpl.set("has_slash_suggestions", !self.slash_suggestions.is_empty());
         tpl.set("slash_rows", TemplateValue::List(slash_rows));
         tpl.set("busy", self.busy);
+        tpl.set("has_queue", !self.queued_prompts.is_empty());
+        if let Some(next) = self.queued_prompts.front() {
+            let action = if self.queue_paused {
+                "paused · /queue resume"
+            } else {
+                "↑ undo"
+            };
+            let preview: String = next.chars().take(60).collect();
+            tpl.set(
+                "queue",
+                format!(
+                    "{} queued · {action} · {}",
+                    self.queued_prompts.len(),
+                    preview.replace('\n', "↵")
+                ),
+            );
+        }
         tpl.set("auto_scroll", self.auto_scroll);
+        tpl.set("scroll_offset", self.scroll_offset as i64);
         tpl.set("version", env!("CARGO_PKG_VERSION"));
         tpl.set("session_name", self.session_name.clone());
         tpl.set("show_header", self.show_header);
@@ -1237,13 +1528,11 @@ impl App {
         );
         tpl.set("cursor", blink_cursor(self.cursor_start));
         tpl.set("prompt_char", self.prompt_char.clone());
-        // While the agent works, the prompt symbol itself becomes the
-        // activity indicator: braille spin frames in amber instead of `>`.
+        tpl.set("prompt_color", effort_color(&self.effort));
         if self.busy {
-            tpl.set("prompt_char", spinner_frame(self.spinner_start));
-            tpl.set("prompt_color", "amber-400");
-        } else {
-            tpl.set("prompt_color", effort_color(&self.effort));
+            tpl.set("activity", self.activity().to_owned());
+            tpl.set("elapsed", self.spinner_start.elapsed().as_secs() as i64);
+            tpl.set("active_model", self.model.clone());
         }
         tpl.set("agent_mode", self.agent_mode.clone());
         tpl.set("providers_connecting", self.providers_connecting);
@@ -1279,18 +1568,9 @@ impl App {
             })
             .collect::<Vec<_>>();
         tpl.set("plan_rows", TemplateValue::List(plan_rows));
-        let bypassed = self.tool_approval_bypassed();
         tpl.set(
-            "permission_mode",
-            if bypassed {
-                "BYPASS: tools auto-approved"
-            } else {
-                "approvals: ask"
-            },
-        );
-        tpl.set(
-            "permission_color",
-            if bypassed { "red-400" } else { "zinc-600" },
+            "approval_ask",
+            self.approval_mode.is_some() && !self.tool_approval_bypassed(),
         );
         tpl.set("project", self.project.clone());
         tpl.set("branch", self.branch.clone());
@@ -1303,27 +1583,13 @@ impl App {
         tpl.set("context_window", format_tokens(self.context_window));
         tpl.set("context_color", context_color(self.context_pct));
         let running_subagents = self
-            .subagent_manager
-            .as_ref()
-            .map(|manager| {
-                let manager = manager.lock();
-                manager
-                    .list()
-                    .iter()
-                    .filter(|handle| {
-                        matches!(
-                            handle.status(),
-                            SubagentStatus::Pending | SubagentStatus::Running
-                        )
-                    })
-                    .map(|handle| {
-                        let mut subagent = TemplateContext::new();
-                        subagent.set("name", handle.name().to_string());
-                        subagent
-                    })
-                    .collect::<Vec<_>>()
+            .running_subagents()
+            .map(|handle| {
+                let mut subagent = TemplateContext::new();
+                subagent.set("name", handle.name().to_string());
+                subagent
             })
-            .unwrap_or_default();
+            .collect::<Vec<_>>();
         tpl.set("has_running_subagents", !running_subagents.is_empty());
         tpl.set("running_subagents", TemplateValue::List(running_subagents));
         tpl.set("has_todos", !self.todos.items.is_empty());
@@ -1359,7 +1625,7 @@ impl App {
                 // surface it as a trail instead of a bare, duplicate caret.
                 mc.set(
                     "is_thinking",
-                    m.is_streaming && !m.is_tool && m.content.trim().is_empty(),
+                    !self.busy && m.is_streaming && !m.is_tool && m.content.trim().is_empty(),
                 );
                 let lines: Vec<TemplateContext> = m
                     .content
@@ -1377,6 +1643,31 @@ impl App {
         tpl.set("messages", TemplateValue::List(msgs));
     }
 
+    fn activity(&self) -> &str {
+        if self.cancellation_requested {
+            return "cancelling";
+        }
+        if self.pending_mcp_prompt.is_some() {
+            return "connecting MCP";
+        }
+        if self.permission_prompt || self.plan_prompt {
+            return "approval";
+        }
+        match self.messages.iter().rev().find(|m| m.is_streaming) {
+            Some(m) if m.is_tool => match m.tool_name.as_str() {
+                name if !name.is_empty()
+                    && name.len() <= 12
+                    && !name.contains(char::is_control) =>
+                {
+                    name
+                }
+                _ => "running tool",
+            },
+            Some(m) if !m.content.trim().is_empty() => "writing",
+            _ => "thinking",
+        }
+    }
+
     pub(crate) fn submit_prompt(
         &mut self,
         agent: &Arc<Mutex<Agent>>,
@@ -1387,72 +1678,170 @@ impl App {
             return;
         }
 
-        self.input_history.insert(0, text.clone());
-        save_history(&self.input_history);
-        self.history_index = None;
-
-        self.messages.push(ChatMessage {
-            role: "user".to_string(),
-            content: text.clone(),
-            is_tool: false,
-            tool_name: String::new(),
-            tool_call_id: String::new(),
-            is_streaming: false,
-        });
-        #[cfg(feature = "pi-compat")]
-        self.append_session(PiEntryType::Message {
-            role: Role::User,
-            content: text.clone(),
-            tool_call_id: None,
-        });
-
-        self.clear_input();
-        self.cancellation_requested = false;
-
-        if self.providers_connecting {
-            self.queue_prompt(text);
+        if self.busy && self.cancellation_requested {
             return;
         }
-
-        self.busy = true;
-        let agent = agent.clone();
-        tokio::spawn(async move {
-            let mut agent = agent.lock().await;
-            crate::harness::sync_prewalk_model(&mut agent);
-            let result = agent.prompt(&text).await;
-            crate::harness::sync_prewalk_model(&mut agent);
-            if let Err(error) = result {
-                if !matches!(error, AgentError::Cancelled) {
-                    let _ = tx.send(AppEvent::PromptFailed { prompt: text });
-                }
-            }
-            let _ = tx.send(AppEvent::Idle);
-        });
-    }
-
-    fn queue_prompt(&mut self, text: String) {
-        if self.queued_prompts.is_empty() {
+        self.clear_input();
+        self.dismiss_suggestions();
+        self.history_index = None;
+        if self.providers_connecting && self.queued_prompts.is_empty() {
             push_system_message(
                 self,
                 "Connecting providers — your prompt will run as soon as one is ready.",
             );
         }
-        self.queued_prompts.push(text);
+        if self.busy || self.providers_connecting {
+            self.queued_prompts.push_back(text);
+        } else {
+            // Retrying a failed prompt must not submit the paused queue first.
+            self.start_prompt(text, agent, tx);
+        }
     }
 
-    #[allow(dead_code)]
+    pub(crate) fn dispatch_next(
+        &mut self,
+        agent: &Arc<Mutex<Agent>>,
+        tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    ) {
+        if self.busy || self.providers_connecting || self.queue_paused {
+            return;
+        }
+        let Some(text) = self.queued_prompts.pop_front() else {
+            return;
+        };
+        self.start_prompt(text, agent, tx.clone());
+    }
+
+    fn start_prompt(
+        &mut self,
+        text: String,
+        agent: &Arc<Mutex<Agent>>,
+        tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    ) {
+        self.cancellation_requested = false;
+        self.spinner_start = Instant::now();
+        self.busy = true;
+        if self.mcp_connecting {
+            self.pending_mcp_prompt = Some(text);
+            return;
+        }
+        self.run_prompt(text, agent, tx);
+    }
+
+    pub(crate) fn run_prompt(
+        &mut self,
+        text: String,
+        agent: &Arc<Mutex<Agent>>,
+        tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    ) {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        self.stop_prompt = Some(stop);
+        let agent = agent.clone();
+        tokio::spawn(async move {
+            let mut agent = agent.lock().await;
+            host::load_skills(&mut agent);
+            crate::harness::sync_prewalk_model(&mut agent);
+            // rx4 resets its token when the prompt starts. A stop received
+            // while waiting for the mutex must prevent that start entirely.
+            let result = if stopped.try_recv().is_ok() {
+                Err(AgentError::Cancelled)
+            } else {
+                let cancellation = agent.cancellation_handle();
+                let prompt = agent.prompt(&text);
+                tokio::pin!(prompt);
+                tokio::select! {
+                    biased;
+                    result = &mut prompt => result,
+                    _ = stopped => {
+                        cancellation.cancel();
+                        prompt.await
+                    }
+                }
+            };
+            crate::harness::sync_prewalk_model(&mut agent);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let retained_backups = agent.take_file_checkpoint_backups();
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let retained_backups = Vec::new();
+            drop(agent);
+            if let Err(error) = result {
+                if !matches!(error, AgentError::Cancelled) {
+                    let _ = tx.send(AppEvent::PromptFailed { prompt: text });
+                }
+            }
+            let _ = tx.send(AppEvent::Idle { retained_backups });
+        });
+    }
+
+    pub(crate) fn steer_prompt(&mut self) {
+        let text = self.expanded_input().trim().to_string();
+        if !self.busy
+            || self.pending_mcp_prompt.is_some()
+            || self.cancellation_requested
+            || text.is_empty()
+        {
+            return;
+        }
+        let Some(steering) = &self.steering else {
+            return;
+        };
+        steering.handle.push(text);
+        push_system_message(self, "Steering queued for the next model request.");
+        self.clear_input();
+        self.dismiss_suggestions();
+        self.history_index = None;
+    }
+
+    pub(crate) fn take_back_prompt(&mut self) -> bool {
+        if !self.input.is_empty() {
+            return false;
+        }
+        let Some(text) = self.queued_prompts.pop_back() else {
+            return false;
+        };
+        if self.queued_prompts.is_empty() {
+            self.queue_paused = false;
+        }
+        self.input = text;
+        self.cursor_to_end();
+        self.history_index = None;
+        true
+    }
+
+    pub(crate) fn clear_queue(&mut self) {
+        self.queue_paused = false;
+        if !self.queued_prompts.is_empty() {
+            self.queued_prompts.clear();
+            push_system_message(self, "Cleared queued prompts.");
+        }
+    }
+
     fn record_user_prompt(&mut self, text: &str) {
         self.input_history.insert(0, text.to_string());
-        save_history(&self.input_history);
-        self.history_index = None;
-        self.messages.push(ChatMessage {
-            role: "user".to_string(),
-            content: text.to_string(),
-            is_tool: false,
-            tool_name: String::new(),
-            tool_call_id: String::new(),
-            is_streaming: false,
-        });
+        self.history_index = self.history_index.map(|index| index + 1);
+        if self.prefs_enabled {
+            save_history(&self.input_history);
+        }
+        // Rotary opens the next reply before consuming steers. Keep that slot last.
+        let mut index = self.messages.len();
+        if self
+            .messages
+            .last()
+            .is_some_and(|m| m.role == "assistant" && m.is_streaming && m.content.is_empty())
+        {
+            index -= 1;
+        }
+        self.messages.insert(
+            index,
+            ChatMessage {
+                role: "user".to_string(),
+                content: text.to_string(),
+                is_tool: false,
+                tool_name: String::new(),
+                tool_call_id: String::new(),
+                is_streaming: false,
+            },
+        );
         #[cfg(feature = "pi-compat")]
         self.append_session(PiEntryType::Message {
             role: Role::User,
@@ -1464,8 +1853,12 @@ impl App {
     pub(crate) fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::Rx4(e) => self.handle_rx4_event(e),
-            #[cfg(feature = "pi-compat")]
-            AppEvent::PersistBackgroundMessage(message) => {
+            AppEvent::UserPrompt(text) => self.record_user_prompt(&text),
+            AppEvent::BackgroundMessage(message) => {
+                if let Some(activity) = crate::tui::background_activity(&message.content) {
+                    self.messages.push(activity);
+                }
+                #[cfg(feature = "pi-compat")]
                 self.append_session(PiEntryType::Message {
                     role: message.role,
                     content: message.content,
@@ -1483,6 +1876,7 @@ impl App {
                 });
             }
             AppEvent::PromptFailed { prompt } => {
+                self.queue_paused = true;
                 if self.input.is_empty() {
                     self.input = prompt;
                     self.cursor_to_end();
@@ -1543,8 +1937,23 @@ impl App {
                     self.reset_model_choice();
                 }
             }
-            AppEvent::Idle => {
+            AppEvent::Idle { retained_backups } => {
+                for path in retained_backups {
+                    push_system_message(self, backup_warning(&path));
+                }
+                self.stop_prompt = None;
                 self.busy = false;
+                // Drain here, not in the worker: Alt+Enter can arrive after
+                // prompt() returns but before the TUI receives Idle.
+                if let Some(steering) = &self.steering {
+                    let pending = steering.handle.take_pending();
+                    if !self.cancellation_requested {
+                        for text in pending.into_iter().rev() {
+                            self.queued_prompts.push_front(text);
+                        }
+                    }
+                }
+                self.queue_paused &= !self.queued_prompts.is_empty();
                 self.active_plan.clear();
                 #[cfg(feature = "pi-compat")]
                 self.flush_session();
@@ -1566,10 +1975,13 @@ impl App {
             AppEvent::ProvidersReady(configured) => {
                 self.providers_connecting = false;
                 self.providers = configured.into_iter().map(|(p, _)| p).collect();
-                if self.agent.is_none() {
+                if self.agent.is_none() || self.providers.is_empty() {
                     let queued = std::mem::take(&mut self.queued_prompts);
-                    if self.input.is_empty() && !queued.is_empty() {
-                        self.input = queued.join("\n");
+                    if !queued.is_empty() {
+                        if !self.input.is_empty() {
+                            self.input.push('\n');
+                        }
+                        self.input.push_str(&Vec::from(queued).join("\n"));
                         self.cursor_to_end();
                     }
                 }
@@ -1673,6 +2085,10 @@ impl App {
         let Some(command) = self.slash_suggestions.get(self.slash_choice).cloned() else {
             return;
         };
+        self.refresh_slash_suggestions();
+        if !self.slash_suggestions.contains(&command) {
+            return;
+        }
         self.snapshot_undo();
         self.input = format!("{command} ");
         self.cursor_to_end();
@@ -1723,13 +2139,6 @@ impl App {
                 self.output_tokens += usage.output_tokens;
                 self.cache_read_tokens += usage.cache_read_tokens;
                 self.cache_write_tokens += usage.cache_write_tokens;
-                let _ = telekinesis_router::record_turn(
-                    &self.active_provider_id(),
-                    usage.input_tokens as u64,
-                    usage.output_tokens as u64,
-                    usage.cache_read_tokens as u64,
-                    usage.cache_write_tokens as u64,
-                );
             }
             Rx4Event::CompactionStart { .. } => {
                 self.messages.push(ChatMessage {
@@ -1909,6 +2318,7 @@ impl App {
             | Rx4Event::GateResult(_)
             | Rx4Event::MemoryRecalled { .. } => {}
             Rx4Event::AgentEnd => {
+                close_streaming_assistant(&mut self.messages);
                 if let Some(msg) = self.messages.last_mut() {
                     msg.is_streaming = false;
                 }
@@ -1935,7 +2345,7 @@ impl App {
                     tool_call_id: String::new(),
                     is_streaming: false,
                 });
-                self.busy = false;
+                self.queue_paused = true;
                 self.active_plan.clear();
             }
             Rx4Event::SelfHealing {
@@ -1958,10 +2368,11 @@ impl App {
             }
             Rx4Event::PlanDecided { decision } => {
                 let summary = match decision {
-                    PlanDecision::Approve => {
-                        "Plan approved; executing the proposed calls.".to_string()
+                    PlanDecision::Approve => return,
+                    PlanDecision::Reject(reason) => {
+                        self.queue_paused = true;
+                        format!("Plan rejected: {reason}")
                     }
-                    PlanDecision::Reject(reason) => format!("Plan rejected: {reason}"),
                     PlanDecision::Revise(guidance) => {
                         format!("Plan revision requested: {guidance}")
                     }
@@ -2168,27 +2579,17 @@ impl App {
                 });
             }
             HostSurface::ToolSpill {
-                status,
+                status: rx4::SpillStatus::SpillFailed,
                 locator,
                 original_bytes,
             } => {
-                let status = match status {
-                    rx4::SpillStatus::Inline => "inline",
-                    rx4::SpillStatus::Spilled => "spilled",
-                    rx4::SpillStatus::SpillFailed => "spill_failed",
-                };
-                let content = if locator.is_empty() {
-                    format!("spill: {status} ({original_bytes} bytes)")
-                } else {
-                    format!("spill: {status} ({original_bytes} bytes) {locator}")
-                };
+                let mut content = format!("Could not save the full tool output ({original_bytes} bytes). Only a preview is available.");
+                if !locator.is_empty() {
+                    content.push(' ');
+                    content.push_str(&locator);
+                }
                 self.messages.push(ChatMessage {
-                    role: if matches!(status, "spill_failed") {
-                        "error"
-                    } else {
-                        "system"
-                    }
-                    .to_string(),
+                    role: "error".to_string(),
                     content,
                     is_tool: false,
                     tool_name: String::new(),
@@ -2196,6 +2597,7 @@ impl App {
                     is_streaming: false,
                 });
             }
+            HostSurface::ToolSpill { .. } => {}
         }
     }
 
@@ -2486,15 +2888,21 @@ impl App {
         self.set_model(model.id.clone());
         self.selecting_model = false;
         self.clear_input();
+        let inherit_child = !self.separate_child_model;
         if let Some(agent) = &self.agent {
             if let Ok(mut agent) = agent.try_lock() {
-                agent.set_provider(provider.client.clone());
+                agent.set_provider(self.usage.provider(provider.client.clone(), "main"));
+                if inherit_child {
+                    agent.set_subagent_provider(Some(
+                        self.usage.provider(provider.client.clone(), "child"),
+                    ));
+                }
                 agent.set_model(model.id.clone());
             }
         }
-        if let Some(manager) = &self.subagent_manager {
+        if let Some(manager) = self.subagent_manager.as_ref().filter(|_| inherit_child) {
             let mut manager = manager.lock();
-            manager.set_provider(provider.client);
+            manager.set_provider(self.usage.provider(provider.client, "child"));
             manager.set_model(model.id);
         }
     }
@@ -2567,19 +2975,21 @@ impl App {
         }
         self.model_provider = Some(provider.id.clone());
         self.set_model(choice.id.clone());
+        let inherit_child = !self.separate_child_model;
         if let Some(agent) = &self.agent {
             if let Ok(mut agent) = agent.try_lock() {
-                agent.set_provider(provider.client.clone());
+                agent.set_provider(self.usage.provider(provider.client.clone(), "main"));
+                if inherit_child {
+                    agent.set_subagent_provider(Some(
+                        self.usage.provider(provider.client.clone(), "child"),
+                    ));
+                }
                 agent.set_model(choice.id.clone());
             }
         }
-        if let Some(manager) = self
-            .subagent_manager
-            .as_ref()
-            .filter(|_| !host::load_prefs().plugins.has_subagent_model())
-        {
+        if let Some(manager) = self.subagent_manager.as_ref().filter(|_| inherit_child) {
             let mut manager = manager.lock();
-            manager.set_provider(provider.client);
+            manager.set_provider(self.usage.provider(provider.client, "child"));
             manager.set_model(choice.id);
         }
     }
@@ -2809,6 +3219,11 @@ impl App {
     }
 
     pub(crate) fn take_scrollback(&mut self, width: usize) -> Vec<Line<'static>> {
+        // Keep a paused live response in place when its completion event arrives.
+        // Returning to follow mode commits it to the terminal's native history.
+        if !self.auto_scroll || width == 0 {
+            return Vec::new();
+        }
         let count = self
             .messages
             .iter()
@@ -3015,6 +3430,34 @@ mod tests {
         app.choose_file();
         assert_eq!(app.input, "review @src/markdown.rs ");
         assert!(app.file_suggestions.is_empty());
+    }
+
+    #[test]
+    fn pasted_prefix_does_not_select_a_command() {
+        for prefix in ["/q", "/res", "/que"] {
+            let mut app = App::new();
+            app.paste(prefix);
+            assert!(app.slash_suggestions.is_empty());
+            app.choose_slash_command();
+            assert_eq!(app.input, prefix);
+        }
+    }
+
+    #[test]
+    fn pasted_arguments_cannot_be_replaced_by_stale_slash_choices() {
+        for (prefix, suffix) in [("/re", "sume 2"), ("/queue", " clear")] {
+            let mut app = App::new();
+            app.input = prefix.into();
+            app.cursor_to_end();
+            app.refresh_slash_suggestions();
+            let stale = app.slash_suggestions.clone();
+            assert!(!stale.is_empty());
+            app.paste(suffix);
+            assert!(app.slash_suggestions.is_empty());
+            app.slash_suggestions = stale;
+            app.choose_slash_command();
+            assert_eq!(app.input, format!("{prefix}{suffix}"));
+        }
     }
 
     #[test]
@@ -3248,6 +3691,25 @@ mod tests {
         assert_eq!(guard.todos().items[0].content, "saved todo");
         drop(guard);
 
+        app.queued_prompts = ["missed steer".into(), "follow-up".into()].into();
+        app.queue_paused = true;
+        let switch = format!("/resume {other_index}");
+        handle_slash_command(&mut app, &switch, &agent, &tx);
+        assert_eq!(app.session.as_ref().unwrap().0.header.model, "test-model");
+        assert_eq!(
+            agent.try_lock().unwrap().messages.read()[0].content,
+            "saved message"
+        );
+        assert!(app.queue_paused);
+        assert_eq!(app.queued_prompts, ["missed steer", "follow-up"]);
+        let notice = &app.messages.last().unwrap().content;
+        assert!(notice.contains("/queue resume") && notice.contains("/queue clear"));
+
+        handle_slash_command(&mut app, "/queue clear", &agent, &tx);
+        handle_slash_command(&mut app, &switch, &agent, &tx);
+        assert_eq!(app.session.as_ref().unwrap().0.header.model, "other-model");
+        assert!(app.queued_prompts.is_empty());
+
         use std::io::Write as _;
         let source = &files[saved_index - 1];
         let mut file = std::fs::OpenOptions::new()
@@ -3293,6 +3755,74 @@ mod tests {
         let path = dir.path().join("shell.crepus");
         std::fs::write(&path, "div\n  \"override\"").unwrap();
         assert!(load_template(Some(path.as_os_str())).is_ok());
+    }
+
+    #[test]
+    fn queue_rejected_plan_pauses_unconsumed_steering_before_dispatch() {
+        let engine = rx4::Agent::new();
+        let mut app = App::new();
+        app.steering = Some(super::Steering::new(&engine));
+        app.busy = true;
+        app.input = "use staging".into();
+        app.steer_prompt();
+        app.handle_event(AppEvent::Rx4(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Reject("rejected by user".into()),
+        }));
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
+
+        let agent = Arc::new(Mutex::new(engine));
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        app.mcp_connecting = true;
+        app.dispatch_next(&agent, &tx);
+        assert!(app.queue_paused && !app.busy);
+        assert_eq!(app.queued_prompts, ["use staging"]);
+        handle_slash_command(&mut app, "/queue resume", &agent, &tx);
+        assert_eq!(app.pending_mcp_prompt.as_deref(), Some("use staging"));
+    }
+
+    #[test]
+    fn queue_user_events_keep_browsed_history_and_unsent_draft() {
+        let mut app = App::new();
+        app.input_history = vec!["recent".into(), "older".into()];
+        app.history_draft = "unsent".into();
+        app.history_index = Some(1);
+        app.input = app.history_get();
+        for text in ["queued prompt", "consumed steering"] {
+            app.handle_event(AppEvent::UserPrompt(text.into()));
+            assert_eq!(app.history_get(), "older");
+            assert_eq!(app.input, "older");
+            assert_eq!(app.history_draft, "unsent");
+        }
+        assert_eq!(app.history_index, Some(3));
+    }
+
+    #[test]
+    fn routine_spills_and_approval_stay_quiet_but_plan_feedback_survives() {
+        let mut app = App::new();
+        for status in [rx4::SpillStatus::Inline, rx4::SpillStatus::Spilled] {
+            app.render_host_surface(HostSurface::ToolSpill {
+                status,
+                locator: "spill-id".into(),
+                original_bytes: 8192,
+            });
+        }
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Approve,
+        });
+        assert!(app.messages.is_empty());
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Reject("wrong directory".into()),
+        });
+        app.handle_rx4_event(rx4::agent::Event::PlanDecided {
+            decision: PlanDecision::Revise("use staging".into()),
+        });
+        assert_eq!(app.messages[0].content, "Plan rejected: wrong directory");
+        assert_eq!(
+            app.messages[1].content,
+            "Plan revision requested: use staging"
+        );
     }
 
     #[test]
@@ -3667,7 +4197,10 @@ mod tests {
             "recovery halt: empty turn limit reached (2/3)"
         );
         assert_eq!(app.messages[7].role, "error");
-        assert_eq!(app.messages[7].content, "spill: spill_failed (20 bytes)");
+        assert_eq!(
+            app.messages[7].content,
+            "Could not save the full tool output (20 bytes). Only a preview is available."
+        );
     }
 
     #[test]
@@ -3722,7 +4255,7 @@ mod tests {
     fn cancelling_active_turn_denies_prompt_and_stops_streaming() {
         let mut app = App::new();
         let agent = rx4::agent::Agent::new();
-        app.cancellation = Some(agent.cancellation_handle());
+        app.steering = Some(super::Steering::new(&agent));
         app.busy = true;
         app.permission_prompt = true;
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -3742,8 +4275,22 @@ mod tests {
         assert!(!app.permission_prompt);
         assert!(!app.messages[0].is_streaming);
         assert!(app.busy);
-        app.handle_event(super::AppEvent::Idle);
+        app.handle_event(super::AppEvent::Idle {
+            retained_backups: vec![],
+        });
         assert!(!app.busy);
+    }
+
+    #[test]
+    fn cancelling_before_mcp_connects_discards_the_pending_turn() {
+        let mut app = App::new();
+        app.mcp_connecting = true;
+        app.pending_mcp_prompt = Some("do not run".into());
+        app.busy = true;
+        app.cancel_turn();
+        assert!(app.pending_mcp_prompt.is_none());
+        assert!(!app.busy);
+        assert!(app.mcp_connecting);
     }
 
     #[test]
@@ -3964,6 +4511,48 @@ mod tests {
     }
 
     #[test]
+    fn busy_line_moves_model_out_of_footer_until_idle() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.model = "test-model-with-a-long-name".into();
+        app.busy = true;
+        app.spinner_start = Instant::now() - std::time::Duration::from_secs(42);
+        let mut template = load_template(None).unwrap();
+        let mut render = |app: &mut App, width| {
+            let height = app.inline_height(width, 24);
+            app.prepare_frame(&mut template, width, height);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(width as usize)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let rows = render(&mut app, 32);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].contains("thinking · 42s · test-model"), "{rows:?}");
+        assert!(rows[1].starts_with("> "));
+        assert_eq!(rows.join("\n").matches("test-model").count(), 1);
+
+        app.handle_rx4_event(rx4::agent::Event::MessageDelta {
+            delta: "Hello".into(),
+        });
+        assert_eq!(app.activity(), "writing");
+        app.handle_event(AppEvent::Idle {
+            retained_backups: vec![],
+        });
+        let idle = render(&mut app, 80).join("\n");
+        assert!(!idle.contains("writing"));
+        assert!(idle.contains("test-model-with-a-long-name · high"));
+    }
+
+    #[test]
     fn embedded_template_renders_compact_header_and_prompt() {
         use crepuscularity_tui::ratatui::backend::TestBackend;
         use crepuscularity_tui::ratatui::Terminal;
@@ -3987,6 +4576,325 @@ mod tests {
         assert!(output.contains("$0.000"));
         assert!(output.contains("no-model · high"));
         assert!(output.contains("> "));
+    }
+
+    #[test]
+    fn live_tail_and_edit_caret_survive_compact_normal_and_wide_frames() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        for (width, height) in [(32, 8), (80, 12), (180, 12)] {
+            let mut app = App::new();
+            let draft = format!("{}tail界", "long draft ".repeat(80));
+            app.insert_at_cursor(&draft);
+            app.messages.push(ChatMessage {
+                role: "assistant".into(),
+                content: format!("{}live-tail", "earlier line\n".repeat(200)),
+                is_tool: false,
+                tool_name: String::new(),
+                tool_call_id: String::new(),
+                is_streaming: true,
+            });
+            let mut template = load_template(None).unwrap();
+            app.prepare_frame(&mut template, width, height);
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let output = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(output.contains("live-tail"), "{width}x{height}: {output}");
+            assert!(output.contains("tail界"), "{width}x{height}: {output}");
+            assert!(output.contains("no-model"), "{width}x{height}: {output}");
+            assert_eq!(app.expanded_input(), draft);
+            app.cursor_to_start();
+            app.prepare_frame(&mut template, width, height);
+            assert!(template
+                .context()
+                .get_str("input_after")
+                .starts_with("long draft"));
+        }
+    }
+
+    #[test]
+    fn narrow_live_messages_wrap_before_and_after_overflow() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        for role in ["assistant", "user", "tool"] {
+            for repeats in [3, 40] {
+                let mut app = App::new();
+                app.messages.push(ChatMessage {
+                    role: role.into(),
+                    content: format!("{}visible-tail", "some words here ".repeat(repeats)),
+                    is_tool: role == "tool",
+                    tool_name: "bash".into(),
+                    tool_call_id: String::new(),
+                    is_streaming: true,
+                });
+                let mut template = load_template(None).unwrap();
+                app.prepare_frame(&mut template, 32, 10);
+                let mut terminal = Terminal::new(TestBackend::new(32, 10)).unwrap();
+                terminal
+                    .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                    .unwrap();
+                let output: String = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert!(
+                    output.contains("visible-tail"),
+                    "{role} {repeats}: {output}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_command_window_keeps_last_selection_visible() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.input = "/".into();
+        app.cursor_to_end();
+        app.refresh_slash_suggestions();
+        app.slash_choice = app.slash_suggestions.len() - 1;
+        let expected = app.slash_suggestions.last().unwrap().clone();
+        let mut template = load_template(None).unwrap();
+        app.prepare_frame(&mut template, 40, 8);
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        terminal
+            .draw(|frame| {
+                template.draw_if_changed(frame, frame.area()).unwrap();
+            })
+            .unwrap();
+        let output = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(output.contains(&expected), "{output}");
+        assert!(output.contains("> /"), "{output}");
+    }
+
+    #[test]
+    fn unchanged_frame_repaints_after_resize_and_invalidation() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.insert_at_cursor("recoverable draft");
+        let mut template = load_template(None).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        for (width, height) in [(80, 12), (32, 8), (120, 12)] {
+            terminal.backend_mut().resize(width, height);
+            app.prepare_frame(&mut template, width, height);
+            template.invalidate();
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let output = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(
+                output.contains("recoverable draft"),
+                "{width}x{height}: {output}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_plan_keeps_decision_visible_while_paging_every_row() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = App::new();
+        app.plan_prompt = true;
+        app.auto_scroll = false;
+        app.plan_rows = (0..24).map(|index| format!("step-{index:02}")).collect();
+        let mut template = load_template(None).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        let mut seen = String::new();
+        for _ in 0..24 {
+            app.prepare_frame(&mut template, 40, 8);
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let output = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(output.contains("y approve"), "{output}");
+            assert!(output.contains("n reject"), "{output}");
+            seen.push_str(&output);
+            app.scroll_live(1, 40, 8);
+        }
+        for index in 0..24 {
+            assert!(
+                seen.contains(&format!("step-{index:02}")),
+                "missing step {index}: {seen}"
+            );
+        }
+        app.resolve_plan(false);
+        assert!(app.auto_scroll);
+    }
+
+    #[test]
+    fn paused_completed_response_stays_visible_until_follow_resumes() {
+        let mut app = App::new();
+        app.messages.push(ChatMessage {
+            role: "assistant".into(),
+            content: "final response".into(),
+            is_tool: false,
+            tool_name: String::new(),
+            tool_call_id: String::new(),
+            is_streaming: false,
+        });
+        app.auto_scroll = false;
+        assert!(app.take_scrollback(80).is_empty());
+        assert_eq!(app.messages.len(), 1);
+        app.auto_scroll = true;
+        assert!(!app.take_scrollback(80).is_empty());
+        assert!(app.messages.is_empty());
+    }
+
+    #[test]
+    fn pasted_code_preserves_indentation_without_terminal_controls() {
+        let mut app = App::new();
+        app.paste("if ready:\r\n\trun()\u{1b}");
+        assert_eq!(app.expanded_input(), "if ready:\n    run()");
+    }
+
+    #[test]
+    #[ignore = "exports safe-demo cells; set TK_TUI_CAPTURE_DIR to an ignored artifact directory"]
+    fn export_terminal_cells() {
+        use crepuscularity_tui::ratatui::{
+            backend::TestBackend, Terminal, TerminalOptions, Viewport,
+        };
+
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("TK_TUI_CAPTURE_DIR").expect("TK_TUI_CAPTURE_DIR"),
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        for (scene, width, height) in [
+            ("default", 100, 24),
+            ("compact", 40, 8),
+            ("tool-role", 100, 24),
+            ("long-session", 120, 30),
+        ] {
+            let mut app = App::new();
+            app.project = "demo-project".into();
+            app.branch = "main".into();
+            app.model = "gpt-5.4".into();
+            app.input_history.clear();
+            if scene == "compact" {
+                app.insert_at_cursor("Review the diff before making changes");
+            } else if scene != "default" {
+                app.messages.push(ChatMessage {
+                    role: "user".into(),
+                    content: "Review the workspace and run the focused tests.".into(),
+                    is_tool: false,
+                    tool_name: String::new(),
+                    tool_call_id: String::new(),
+                    is_streaming: false,
+                });
+                for index in 0..if scene == "long-session" { 80 } else { 1 } {
+                    app.messages.push(ChatMessage {
+                        role: "tool".into(),
+                        content: format!("cargo test --lib · pass {} · 42 tests passed", index + 1),
+                        is_tool: true,
+                        tool_name: "bash".into(),
+                        tool_call_id: format!("demo-{index}"),
+                        is_streaming: false,
+                    });
+                }
+                app.messages.push(ChatMessage {
+                    role: "assistant".into(),
+                    content: "The focused tests passed. No files were changed.\n\nThe workspace is ready for review.".into(),
+                    is_tool: false,
+                    tool_name: String::new(),
+                    tool_call_id: String::new(),
+                    is_streaming: false,
+                });
+                app.insert_at_cursor("Show me the relevant diff");
+            }
+            let mut terminal = Terminal::with_options(
+                TestBackend::new(width, height),
+                TerminalOptions {
+                    viewport: Viewport::Inline(12),
+                },
+            )
+            .unwrap();
+            let scrollback = app.take_scrollback(width as usize);
+            for chunk in scrollback.chunks(1024) {
+                terminal
+                    .insert_before(chunk.len() as u16, |buffer| {
+                        for (index, line) in chunk.iter().enumerate() {
+                            buffer.set_line(0, index as u16, line, width);
+                        }
+                    })
+                    .unwrap();
+            }
+            let mut template = load_template(None).unwrap();
+            app.prepare_frame(&mut template, width, height.min(12));
+            // Fixture data only: do not export the machine's request totals.
+            template.set("usage", "0 req · 0 tok");
+            // Freeze only the blink phase, not the renderer or its styling.
+            template.set("cursor", "▌");
+            terminal
+                .draw(|frame| {
+                    template.draw_if_changed(frame, frame.area()).unwrap();
+                })
+                .unwrap();
+            let cells = |buffer: &crepuscularity_tui::ratatui::buffer::Buffer| {
+                buffer
+                    .content()
+                    .chunks(width as usize)
+                    .map(|row| {
+                        row.iter()
+                            .map(|cell| {
+                                serde_json::json!({
+                                    "symbol": cell.symbol(),
+                                    "fg": format!("{:?}", cell.fg),
+                                    "bg": format!("{:?}", cell.bg),
+                                    "modifier": format!("{:?}", cell.modifier),
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let capture = serde_json::json!({
+                "scene": scene, "width": width, "height": height,
+                "renderer": "crepuscularity-tui 0.4.24 e3ac4b1c414a16681cb2ed25aeb84df29298b6f3",
+                "rows": cells(terminal.backend().buffer()),
+                "scrollback": cells(terminal.backend().scrollback()),
+            });
+            std::fs::write(
+                dir.join(format!("{scene}.json")),
+                serde_json::to_vec_pretty(&capture).unwrap(),
+            )
+            .unwrap();
+        }
     }
 
     #[test]
@@ -4169,62 +5077,59 @@ mod tests {
     }
 
     #[test]
-    fn tool_approval_only_bypasses_on_explicit_command_and_shows_it() {
+    fn tool_approval_footer_is_quiet_unless_asking() {
         use crepuscularity_tui::ratatui::backend::TestBackend;
-        use crepuscularity_tui::ratatui::style::Color;
         use crepuscularity_tui::ratatui::Terminal;
 
-        /// Rendered screen text plus the foreground colour where `needle` starts.
-        fn status(app: &mut App, needle: &str) -> (String, Option<Color>) {
+        fn status(app: &mut App, width: u16) -> String {
             let mut template = load_template(None).unwrap();
-            app.update_template(&mut template);
-            let mut terminal = Terminal::new(TestBackend::new(200, 20)).unwrap();
+            app.prepare_frame(&mut template, width, 20);
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
             terminal
                 .draw(|frame| template.draw(frame, frame.area()).unwrap())
                 .unwrap();
-            let cells = terminal.backend().buffer().content().to_vec();
-            let symbols = cells.iter().map(|cell| cell.symbol()).collect::<Vec<_>>();
-            let text = symbols.concat();
-            let needle = needle.chars().map(String::from).collect::<Vec<_>>();
-            let start = symbols
-                .windows(needle.len())
-                .position(|window| window.iter().zip(&needle).all(|(a, b)| *a == b));
-            (text, start.map(|index| cells[index].fg))
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .find(|row| row.contains("0%/128k"))
+                .expect("context indicator in footer")
         }
 
         let mut app = App::new();
+        app.model = "openai/gpt-6.1-sol".into();
         let agent = Arc::new(Mutex::new(rx4::agent::Agent::new()));
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let (approver, _approval_rx) = crate::channel_approver::ChannelApprover::pair();
         let mode = approver.mode();
         app.approval_mode = Some(mode.clone());
 
+        mode.set_bypass(true);
+        let automatic = status(&mut app, 200);
+        assert!(!automatic.contains("ask"));
+        assert!(!automatic.contains("BYPASS"));
+        assert!(!automatic.contains("auto-approved"));
+
+        let message_count = app.messages.len();
+        handle_slash_command(&mut app, "/approvals ask", &agent, &tx);
         assert!(!mode.is_bypass());
-        let (_, ask_color) = status(&mut app, "approvals: ask");
-        assert!(ask_color.is_some(), "status line shows ask mode");
+        assert_eq!(app.messages.len(), message_count);
+        for width in [200, 40] {
+            let asking = status(&mut app, width);
+            assert!(asking.find("0%/128k").unwrap() < asking.find("ask").unwrap());
+            assert!(!asking.contains("approvals: ask"));
+        }
 
         handle_slash_command(&mut app, "/approvals bogus", &agent, &tx);
         assert!(!mode.is_bypass());
 
+        let message_count = app.messages.len();
         handle_slash_command(&mut app, "/approvals bypass", &agent, &tx);
         assert!(mode.is_bypass());
-        assert!(app
-            .messages
-            .last()
-            .is_some_and(|message| message.content.starts_with("Tool approval BYPASSED")));
-        let (text, bypass_color) = status(&mut app, "BYPASS: tools auto-approved");
-        assert!(!text.contains("approvals: ask"));
-        let bypass_color = bypass_color.expect("status line shows bypass");
-        assert_ne!(Some(bypass_color), ask_color, "bypass must stand out");
-        assert!(
-            matches!(bypass_color, Color::Red | Color::LightRed)
-                || matches!(bypass_color, Color::Rgb(r, g, b) if r > g && r > b),
-            "{bypass_color:?}"
-        );
-
-        handle_slash_command(&mut app, "/approvals ask", &agent, &tx);
-        assert!(!mode.is_bypass());
-        assert_eq!(status(&mut app, "approvals: ask").1, ask_color);
+        assert_eq!(app.messages.len(), message_count);
+        assert_eq!(status(&mut app, 200), automatic);
     }
 
     #[test]
@@ -4662,6 +5567,85 @@ mod tests {
     }
 
     #[test]
+    fn inline_height_shows_idle_header_without_hiding_prompt() {
+        let mut app = App::new();
+        app.show_header = true;
+        let mut template = load_template(None).unwrap();
+        for (available, visible) in [(24, true), (2, false)] {
+            let height = app.inline_height(80, available);
+            assert_eq!(height, available.min(3));
+            app.prepare_frame(&mut template, 80, height);
+            assert_eq!(template.context().get_bool("show_header"), visible);
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_height_keeps_pending_subagent_visible_while_idle() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+        use parking_lot::Mutex as ParkingMutex;
+        use rx4::subagent::SubagentManager;
+
+        let mut app = App::new();
+        let mut manager = SubagentManager::new().with_provider(provider("test").client);
+        let workspace = tempfile::tempdir().unwrap();
+        manager
+            .spawn_background(
+                rx4::subagent::SubagentConfig {
+                    name: "worker".into(),
+                    ..Default::default()
+                },
+                "work",
+                workspace.path(),
+            )
+            .unwrap();
+        app.subagent_manager = Some(Arc::new(ParkingMutex::new(manager)));
+        let height = app.inline_height(80, 24);
+        assert_eq!(height, 3);
+        let mut template = load_template(None).unwrap();
+        app.prepare_frame(&mut template, 80, height);
+        let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+        terminal
+            .draw(|frame| template.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer().cell((0, 2)).unwrap().symbol(),
+            "↳"
+        );
+    }
+
+    #[test]
+    fn inline_height_tracks_empty_live_and_completed_content_across_resize() {
+        use crepuscularity_tui::ratatui::{backend::TestBackend, Terminal};
+        let mut app = App::new();
+        for (width, height) in [(120, 24), (40, 8), (80, 30)] {
+            assert_eq!(app.inline_height(width, height), 2);
+            let mut template = load_template(None).unwrap();
+            app.prepare_frame(&mut template, width, 2);
+            let mut terminal = Terminal::new(TestBackend::new(width, 2)).unwrap();
+            terminal
+                .draw(|frame| template.draw(frame, frame.area()).unwrap())
+                .unwrap();
+            assert_eq!(
+                terminal.backend().buffer().cell((0, 0)).unwrap().symbol(),
+                ">"
+            );
+        }
+        app.messages.push(ChatMessage {
+            role: "assistant".into(),
+            content: "streamed line\n".repeat(20),
+            is_tool: false,
+            tool_name: String::new(),
+            tool_call_id: String::new(),
+            is_streaming: true,
+        });
+        assert_eq!(app.inline_height(80, 24), 12);
+        assert_eq!(app.inline_height(40, 8), 8);
+        app.messages[0].is_streaming = false;
+        assert!(!app.take_scrollback(80).is_empty());
+        assert_eq!(app.inline_height(80, 24), 2);
+    }
+
+    #[test]
     fn embedded_template_keeps_status_rows_adjacent_and_flush() {
         use crepuscularity_tui::ratatui::backend::TestBackend;
         use crepuscularity_tui::ratatui::Terminal;
@@ -4685,6 +5669,6 @@ mod tests {
             .position(|row| row.contains("no-model · high"))
             .unwrap();
         assert_eq!(cost_row + 1, model_row);
-        assert_eq!(rows[cost_row].find('$'), Some(0));
+        assert!(rows[cost_row].starts_with("main est. $"));
     }
 }

@@ -1,0 +1,448 @@
+{
+  "live": true,
+  "binary_sha256": "2c3fcfdd8d3a4b95ba026e717bac014d6a71fc5fc185148ed3256cee929bf0b2",
+  "runs": [
+    {
+      "model": "glm-5.3",
+      "task": "ports",
+      "repeat": 0,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 5510.536584071815,
+      "tool_calls": 4,
+      "input_tokens": 4730,
+      "output_tokens": 248,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3",
+      "task": "ports",
+      "repeat": 0,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 5634.101249976084,
+      "tool_calls": 6,
+      "input_tokens": 6506,
+      "output_tokens": 188,
+      "cost_usd": null,
+      "requests": 4,
+      "reported_usage": 4
+    },
+    {
+      "model": "glm-5.3",
+      "task": "ports",
+      "repeat": 1,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 5034.647417021915,
+      "tool_calls": 6,
+      "input_tokens": 6506,
+      "output_tokens": 174,
+      "cost_usd": null,
+      "requests": 4,
+      "reported_usage": 4
+    },
+    {
+      "model": "glm-5.3",
+      "task": "ports",
+      "repeat": 1,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 6823.394624982029,
+      "tool_calls": 6,
+      "input_tokens": 6506,
+      "output_tokens": 206,
+      "cost_usd": null,
+      "requests": 4,
+      "reported_usage": 4
+    },
+    {
+      "model": "glm-5.3",
+      "task": "inventory",
+      "repeat": 0,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 16766.10237499699,
+      "tool_calls": 2,
+      "input_tokens": 4626,
+      "output_tokens": 126,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3",
+      "task": "inventory",
+      "repeat": 0,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 8135.020625079051,
+      "tool_calls": 2,
+      "input_tokens": 4626,
+      "output_tokens": 121,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3",
+      "task": "inventory",
+      "repeat": 1,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 12199.654374970123,
+      "tool_calls": 2,
+      "input_tokens": 4626,
+      "output_tokens": 124,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3",
+      "task": "inventory",
+      "repeat": 1,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 3820.1937079429626,
+      "tool_calls": 2,
+      "input_tokens": 4626,
+      "output_tokens": 113,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "ports",
+      "repeat": 0,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 4907.787333009765,
+      "tool_calls": 4,
+      "input_tokens": 4685,
+      "output_tokens": 174,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "ports",
+      "repeat": 0,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 4392.47545809485,
+      "tool_calls": 4,
+      "input_tokens": 4685,
+      "output_tokens": 157,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "ports",
+      "repeat": 1,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 4656.447415938601,
+      "tool_calls": 4,
+      "input_tokens": 4685,
+      "output_tokens": 159,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "ports",
+      "repeat": 1,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 5051.030415808782,
+      "tool_calls": 4,
+      "input_tokens": 4685,
+      "output_tokens": 175,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "inventory",
+      "repeat": 0,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 4180.0094589125365,
+      "tool_calls": 2,
+      "input_tokens": 4581,
+      "output_tokens": 88,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "inventory",
+      "repeat": 0,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 3686.6709168534726,
+      "tool_calls": 2,
+      "input_tokens": 4581,
+      "output_tokens": 68,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "inventory",
+      "repeat": 1,
+      "feedback": 1,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 3834.5602499321103,
+      "tool_calls": 2,
+      "input_tokens": 4581,
+      "output_tokens": 102,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    },
+    {
+      "model": "glm-5.3-flash",
+      "task": "inventory",
+      "repeat": 1,
+      "feedback": 0,
+      "status": "ok",
+      "success": true,
+      "latency_ms": 4100.083291064948,
+      "tool_calls": 2,
+      "input_tokens": 4581,
+      "output_tokens": 98,
+      "cost_usd": null,
+      "requests": 3,
+      "reported_usage": 3
+    }
+  ],
+  "models": {
+    "glm-5.3": {
+      "off": {
+        "runs": 4,
+        "success_rate": 1,
+        "latency_ms": {
+          "n": 4,
+          "mean": 8230.05682299845
+        },
+        "tool_calls": {
+          "n": 4,
+          "mean": 3.5
+        },
+        "input_tokens": {
+          "n": 4,
+          "mean": 5122
+        },
+        "output_tokens": {
+          "n": 4,
+          "mean": 173.25
+        },
+        "cost_usd": {
+          "n": 0,
+          "mean": null
+        },
+        "requests": {
+          "n": 4,
+          "mean": 3.25
+        },
+        "reported_usage": {
+          "n": 4,
+          "mean": 3.25
+        }
+      },
+      "on": {
+        "runs": 4,
+        "success_rate": 1,
+        "latency_ms": {
+          "n": 4,
+          "mean": 7750.855916761793
+        },
+        "tool_calls": {
+          "n": 4,
+          "mean": 4
+        },
+        "input_tokens": {
+          "n": 4,
+          "mean": 5566
+        },
+        "output_tokens": {
+          "n": 4,
+          "mean": 151.75
+        },
+        "cost_usd": {
+          "n": 0,
+          "mean": null
+        },
+        "requests": {
+          "n": 4,
+          "mean": 3.5
+        },
+        "reported_usage": {
+          "n": 4,
+          "mean": 3.5
+        }
+      },
+      "on_minus_off": {
+        "success": {
+          "n": 4,
+          "mean": 0
+        },
+        "latency_ms": {
+          "n": 4,
+          "mean": -479.200906236656
+        },
+        "tool_calls": {
+          "n": 4,
+          "mean": 0.5
+        },
+        "input_tokens": {
+          "n": 4,
+          "mean": 444
+        },
+        "output_tokens": {
+          "n": 4,
+          "mean": -21.5
+        },
+        "cost_usd": {
+          "n": 0,
+          "mean": null
+        },
+        "requests": {
+          "n": 4,
+          "mean": 0.25
+        },
+        "reported_usage": {
+          "n": 4,
+          "mean": 0.25
+        }
+      }
+    },
+    "glm-5.3-flash": {
+      "off": {
+        "runs": 4,
+        "success_rate": 1,
+        "latency_ms": {
+          "n": 4,
+          "mean": 4559.727624699008
+        },
+        "tool_calls": {
+          "n": 4,
+          "mean": 3
+        },
+        "input_tokens": {
+          "n": 4,
+          "mean": 4633
+        },
+        "output_tokens": {
+          "n": 4,
+          "mean": 133.75
+        },
+        "cost_usd": {
+          "n": 0,
+          "mean": null
+        },
+        "requests": {
+          "n": 4,
+          "mean": 3
+        },
+        "reported_usage": {
+          "n": 4,
+          "mean": 3
+        }
+      },
+      "on": {
+        "runs": 4,
+        "success_rate": 1,
+        "latency_ms": {
+          "n": 4,
+          "mean": 4142.5385102047585
+        },
+        "tool_calls": {
+          "n": 4,
+          "mean": 3
+        },
+        "input_tokens": {
+          "n": 4,
+          "mean": 4633
+        },
+        "output_tokens": {
+          "n": 4,
+          "mean": 121.5
+        },
+        "cost_usd": {
+          "n": 0,
+          "mean": null
+        },
+        "requests": {
+          "n": 4,
+          "mean": 3
+        },
+        "reported_usage": {
+          "n": 4,
+          "mean": 3
+        }
+      },
+      "on_minus_off": {
+        "success": {
+          "n": 4,
+          "mean": 0
+        },
+        "latency_ms": {
+          "n": 4,
+          "mean": -417.1891144942492
+        },
+        "tool_calls": {
+          "n": 4,
+          "mean": 0
+        },
+        "input_tokens": {
+          "n": 4,
+          "mean": 0
+        },
+        "output_tokens": {
+          "n": 4,
+          "mean": -12.25
+        },
+        "cost_usd": {
+          "n": 0,
+          "mean": null
+        },
+        "requests": {
+          "n": 4,
+          "mean": 0
+        },
+        "reported_usage": {
+          "n": 4,
+          "mean": 0
+        }
+      }
+    }
+  }
+}

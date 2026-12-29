@@ -1,0 +1,23 @@
+{"sha256": "fe0c55aa03d9dfd70a408b4281e79601ea0c1d88f371e85593f29395b735d09a"}
+{"model": "glm-5.3", "case": "slicing", "status": "correct", "seconds": 6.7594}
+{"model": "glm-5.3-flash", "case": "slicing", "status": "correct", "seconds": 8.0027}
+{"model": "glm-5.3-flash", "case": "aliasing", "status": "correct", "seconds": 6.9572}
+{"model": "glm-5.3", "case": "aliasing", "status": "correct", "seconds": 6.4992}
+{"model": "glm-5.3", "case": "closures", "status": "correct", "seconds": 13.4145}
+{"model": "glm-5.3-flash", "case": "closures", "status": "correct", "seconds": 8.2468}
+{"model": "glm-5.3-flash", "case": "iterator", "status": "correct", "seconds": 7.8548}
+{"model": "glm-5.3", "case": "iterator", "status": "correct", "seconds": 4.8617}
+{"model": "glm-5.3", "case": "division", "status": "correct", "seconds": 5.3486}
+{"model": "glm-5.3-flash", "case": "division", "status": "correct", "seconds": 6.1488}
+{"model": "glm-5.3-flash", "case": "ordering", "status": "correct", "seconds": 3.9716}
+{"model": "glm-5.3", "case": "ordering", "status": "correct", "seconds": 11.7258}
+{"model": "glm-5.3", "case": "loop_else", "status": "correct", "seconds": 4.5968}
+{"model": "glm-5.3-flash", "case": "loop_else", "status": "correct", "seconds": 4.2207}
+{"model": "glm-5.3-flash", "case": "defaults", "status": "wrong", "seconds": 5.03}
+{"model": "glm-5.3", "case": "defaults", "status": "correct", "seconds": 5.591}
+{"model": "glm-5.3", "case": "recursion", "status": "correct", "seconds": 6.0197}
+{"model": "glm-5.3-flash", "case": "recursion", "status": "correct", "seconds": 6.4737}
+{"model": "glm-5.3-flash", "case": "bitmask", "status": "correct", "seconds": 36.9734}
+{"model": "glm-5.3", "case": "bitmask", "status": "correct", "seconds": 11.7201}
+{"model": "glm-5.3", "correct": 10, "total": 10, "completed": 10, "median_seconds": 6.25946049997583, "range_seconds": [4.596761499997228, 13.414459624909796]}
+{"model": "glm-5.3-flash", "correct": 9, "total": 10, "completed": 10, "median_seconds": 6.7154316665255465, "range_seconds": [3.971581000019796, 36.97344266693108]}

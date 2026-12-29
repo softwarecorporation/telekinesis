@@ -1,6 +1,6 @@
 [package]
 name = "telekinesis"
-version = "0.6.27"
+version = "0.6.32"
 edition = "2021"
 license = "MPL-2.0"
 description = "AI coding agent TUI — rx4 harness + crepuscularity-tui, pi-first UX"
@@ -16,7 +16,7 @@ path = "src/main.rs"
 [features]
 default = ["pi-compat", "acp"]
 pi-compat = []
-acp = []
+acp = ["tokio/io-util", "tokio/io-std", "tokio/signal", "rustix/process"]
 mcp = ["rx4/mcp"]
 search = ["dep:darash"]
 computer-use = ["rx4/computer-use"]
@@ -31,7 +31,7 @@ strip = true
 panic = "abort"
 
 [dependencies]
-crepuscularity-tui = "0.4.23"
+crepuscularity-tui = { git = "https://github.com/tschk/crepuscularity", rev = "e3ac4b1c414a16681cb2ed25aeb84df29298b6f3" }
 crossterm = "0.29"
 charmed-glamour = "0.2.0"
 ansi-to-tui = { version = "8.0.1", default-features = false }
@@ -42,8 +42,8 @@ anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 rs_ai_oauth = "0.2.31"
-# Engine 0.8.0 with executing-session context and durable background results.
-rx4 = { git = "https://github.com/softwarecorporation/rotary", rev = "ff78134f0356d3541a17723ea8bd722f637c8aee", default-features = false, features = ["providers", "builtin-tools"] }
+# Engine 0.8.0 with turn checkpoints, steering and tool feedback.
+rx4 = { git = "https://github.com/softwarecorporation/rotary", rev = "004626958d898b079081bfb86c7d1b2e3d73a7fa", default-features = false, features = ["providers", "builtin-tools"] }
 telekinesis-router = { path = "../router", version = "0.3" }
 darash = { version = "0.6.0", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "charset", "http2", "json", "rustls-tls", "stream"] }
@@ -57,3 +57,6 @@ thiserror = "2"
 sha2 = "0.10"
 tempfile = "3"
 fs2 = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event"] }

@@ -1,30 +1,31 @@
-div w-full h-fit flex-col
+div w-full h-full flex-col
   if {show_header}
     div h-fit flex-col
       span text-xs text-zinc-600
         "Telekinesis v{version} · press f1 for help"
-      if {busy}
-        span w-fit text-xs text-amber-400
-          "{spinner}"
 
-  div h-fit flex-col
-    for message in {messages}
-      if {block_break}
-        div h-[1]
-      if {is_tool}
-        div h-fit flex-col
+  div flex-1 flex-col overflow-y-scroll scroll-bottom={auto_scroll}
+    if {plan_prompt}
+      span text-sm text-indigo-400
+        "| plan approval"
+      for line in {plan_rows}
+        span text-xs text-zinc-400
+          "  {text}"
+    else
+      for message in {messages}
+        if {block_break}
+          div h-[1]
+        if {is_tool}
           span text-xs text-zinc-500
             "| {tool_name}"
           for line in {lines}
             span text-xs text-zinc-500
               "  {text}"
-      else if {is_user}
-        div h-fit flex-col
+        else if {is_user}
           for line in {lines}
             span text-sm text-blue-400
               "{text}"
-      else
-        div h-fit flex-col
+        else
           if {is_thinking}
             span text-sm text-zinc-500
               "· thinking"
@@ -33,14 +34,8 @@ div w-full h-fit flex-col
               "{text}"
 
   if {plan_prompt}
-    div h-fit border-t border-indigo-700 flex-col
-      span text-sm text-indigo-400
-        "| plan approval"
-      for line in {plan_rows}
-        span text-xs text-zinc-400
-          "  {text}"
-      span text-xs text-zinc-500
-        "  y approve · n reject"
+    span text-xs text-indigo-400
+      "plan · y approve · n reject · PgUp/PgDn read"
   else if {permission_prompt}
     div h-fit border-t border-amber-700 flex-col
       span text-sm text-amber-400
@@ -51,7 +46,7 @@ div w-full h-fit flex-col
   if {has_active_plan}
     div h-fit flex-col
       span text-xs text-indigo-400
-        "| plan (auto-approved)"
+        "| plan"
       for line in {active_plan_rows}
         span text-xs text-zinc-400
           "  {text}"
@@ -64,8 +59,27 @@ div w-full h-fit flex-col
         span text-xs text-zinc-500
           "  {mark} {content}"
 
+  if {busy}
+    div h-[1] flex-row gap-1
+      span w-fit text-xs text-amber-400
+        "{spinner} {activity} · {elapsed}s ·"
+      span flex-1 text-xs text-indigo-400
+        "{active_model}"
+
+  if {has_queue}
+    span h-[1] text-xs text-indigo-300
+      "{queue}"
+
   div h-fit flex-col
-    if {provider_menu_open}
+    if {pi_dialog}
+      div h-fit flex-col
+        span text-sm text-amber-400
+          "Pi · {pi_dialog_title}"
+        span text-xs text-zinc-400
+          "{pi_dialog_message}"
+        span text-sm text-zinc-200
+          "{pi_dialog_text}"
+    else if {provider_menu_open}
       div h-fit flex-col
         span text-sm text-indigo-400
           "providers · type to search · enter details · esc close"
@@ -163,7 +177,9 @@ div w-full h-fit flex-col
     else if {selecting_model}
       div h-fit flex-col
         span text-sm text-indigo-400
-          "model · ‹ {selected_provider} › · search: {input_before}{cursor}{input_after}"
+          "model · ‹ {selected_provider} ›"
+        span text-sm text-indigo-300
+          "search: {input_before}{cursor}{input_after}"
         for model in {model_rows}
           if {selected}
             span text-sm text-indigo-300
@@ -182,7 +198,7 @@ div w-full h-fit flex-col
     else
       if {has_slash_suggestions}
         div h-fit flex-col
-          for command in {slash_rows}
+          for suggestion in {slash_rows}
             if {selected}
               span text-sm text-indigo-300
                 "  › {command} — {desc}"
@@ -206,20 +222,22 @@ div w-full h-fit flex-col
         "{prompt_char} {input_before}{cursor}{input_after}"
 
   div h-fit flex-col
+    if {!compact}
+      div h-[1] flex-row gap-2
+        span w-fit text-xs text-zinc-600
+          "main est. ${cost} (partial)"
+        span w-fit text-xs text-zinc-600
+          "· {usage}"
+        span w-fit text-xs text-zinc-600
+          "· {project} ({branch})"
     div h-[1] flex-row gap-2
-      span w-fit text-xs text-zinc-600
-        "${cost}"
-      span w-fit text-xs text-zinc-600
-        "· {usage}"
-      span w-fit text-xs text-zinc-600
-        "· {project} ({branch})"
-    div h-[1] flex-row gap-2
-      span w-fit text-xs text-indigo-400
-        "{model} · {effort} · {agent_mode}"
+      span w-[{model_status_width}] text-xs text-indigo-400
+        "{model_status}"
       span w-fit text-xs text-{context_color}
         "{context_pct}%/{context_window}"
-      span w-fit text-xs text-{permission_color}
-        "· {permission_mode}"
+      if {approval_ask}
+        span w-fit text-xs text-zinc-600
+          "ask"
       if {providers_connecting}
         span w-fit text-xs text-amber-400
           "· connecting providers…"

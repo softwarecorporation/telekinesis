@@ -183,7 +183,10 @@ impl ApikeyPanel {
             tpl.set("apikey_id", provider.id);
             tpl.set("apikey_env", provider.env_vars.join(", "));
             tpl.set("apikey_url", provider.base_url);
-            tpl.set("apikey_default_model", provider.default_model);
+            tpl.set(
+                "apikey_default_model",
+                provider_catalog::default_model(provider),
+            );
             tpl.set("apikey_models", provider.models.join(", "));
         }
     }
@@ -202,7 +205,7 @@ pub fn help_text(provider: &provider_catalog::ProviderSpec) -> String {
         provider.id,
         provider.env_vars.join(", "),
         provider.base_url,
-        provider.default_model,
+        provider_catalog::default_model(provider),
         provider.models.join(", "),
         provider.id,
         provider.env_vars[0],

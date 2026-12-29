@@ -60,6 +60,20 @@ jobs:
       - name: Build with PGO + LLVM PGSO
         working-directory: ${{ github.workspace }}
         run: bash scripts/pgo/pgo.sh --target "${{ matrix.target }}"
+      - name: Verify and measure the release binary
+        working-directory: ${{ github.workspace }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eo pipefail
+          binary="ui/tui/target/$TARGET/release/tk"
+          {
+            echo "### $TARGET: local fixture, no inference"
+            echo '```'
+            wc -c "$binary"
+            python3 -B bench/cli.py "$binary"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Package
         env:
           TARGET: ${{ matrix.target }}

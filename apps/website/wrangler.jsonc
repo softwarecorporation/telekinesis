@@ -1,0 +1,14 @@
+{
+  "name": "telekinesis-site",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": false,
+  "preview_urls": true,
+  "routes": [
+    { "pattern": "tk.tsc.hk/*", "zone_name": "tsc.hk" },
+    { "pattern": "telekinesis.tsc.hk/*", "zone_name": "tsc.hk" }
+  ],
+  "build": { "command": "mkdir -p dist && cp public/index.html ../../install.sh dist/" },
+  "assets": { "directory": "./dist" },
+  "services": [{ "binding": "DEMO", "service": "telekinesis" }]
+}
