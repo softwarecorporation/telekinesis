@@ -142,6 +142,8 @@ tk login grok
 
 Also: `openai`, `claude`, `gemini`, `copilot`, `kimi`. (`antigravity` logins are saved but not supported for chat yet.)
 
+`tk login openrouter` or `/login openrouter` opens your browser to authorize an API key that spends OpenRouter credits. Telekinesis saves it in `~/.telekinesis/keys.json` (mode 0600 on Unix). `OPENROUTER_API_KEY` overrides the saved key.
+
 ### 3. Run
 
 Run `tk` to open the TUI, or pass a prompt on the command line. See the
