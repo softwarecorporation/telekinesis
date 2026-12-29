@@ -1,5 +1,6 @@
 //! OAuth login provider selector menu (crepuscularity-rendered).
 
+use crate::providers::login_options;
 use crepuscularity_tui::{Template, TemplateContext, TemplateValue};
 
 #[derive(Default)]
@@ -20,44 +21,30 @@ impl LoginMenu {
     }
 
     pub fn move_choice(&mut self, delta: isize) {
-        let len = rs_ai_oauth::OAuthProvider::all().len();
+        let len = login_options().count();
         if len != 0 {
             self.choice = (self.choice as isize + delta).rem_euclid(len as isize) as usize;
         }
     }
 
+    /// Token-based selection, or None for an API-key grant such as OpenRouter.
     pub fn selected(&self) -> Option<rs_ai_oauth::OAuthProvider> {
         rs_ai_oauth::OAuthProvider::all().get(self.choice).copied()
-    }
-
-    fn display_name(oauth: rs_ai_oauth::OAuthProvider) -> &'static str {
-        match oauth {
-            rs_ai_oauth::OAuthProvider::ChatGpt => "ChatGPT Codex",
-            rs_ai_oauth::OAuthProvider::Xai => "xAI Grok",
-            rs_ai_oauth::OAuthProvider::Claude => "Anthropic Claude",
-            rs_ai_oauth::OAuthProvider::Gemini => "Google Gemini",
-            rs_ai_oauth::OAuthProvider::Antigravity => "Antigravity (not supported yet)",
-            rs_ai_oauth::OAuthProvider::Copilot => "GitHub Copilot",
-            rs_ai_oauth::OAuthProvider::Kimi => "Kimi",
-        }
     }
 
     pub fn set_template(&self, tpl: &mut Template) {
         tpl.set("login_menu_open", self.open);
         let rows: Vec<TemplateContext> = if self.open {
-            rs_ai_oauth::OAuthProvider::all()
-                .iter()
+            login_options()
                 .enumerate()
-                .map(|(index, oauth)| {
+                .map(|(index, (name, display))| {
                     let mut row = TemplateContext::new();
-                    let name = oauth.name();
                     row.set("id", name);
-                    row.set("display", Self::display_name(*oauth));
+                    row.set("display", display);
                     // A saved Antigravity login is unusable, so never label it configured.
                     row.set(
                         "configured",
-                        *oauth != rs_ai_oauth::OAuthProvider::Antigravity
-                            && crate::providers::provider_is_configured(name),
+                        name != "antigravity" && crate::providers::provider_is_configured(name),
                     );
                     row.set("selected", index == self.choice);
                     row
@@ -78,12 +65,9 @@ pub(crate) fn handle_key(
 ) -> Option<String> {
     match code {
         crossterm::event::KeyCode::Enter => {
-            let name = app
-                .login_menu
-                .selected()
-                .map(|oauth| oauth.name().to_string())?;
+            let (name, _) = login_options().nth(app.login_menu.choice)?;
             app.login_menu.close();
-            let result = crate::providers::run_login_from_tui(Some(&name));
+            let result = crate::providers::run_login_from_tui(Some(name));
             Some(match result {
                 Ok(()) => "Login complete. Restart tk to load the new provider.".to_string(),
                 Err(error) => format!("Login failed: {error}"),

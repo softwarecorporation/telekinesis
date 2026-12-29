@@ -224,7 +224,7 @@ pub fn print_help() {
     println!("  tk acp-client <prompt> -- <program> [args...]  Stream one turn from a trusted ACP agent; deny permission requests");
     println!("  tk --no-yolo    Headless stdin run that denies Ask-class tools");
     println!(
-        "  tk login <provider>  OAuth login (openai, claude, grok, gemini, copilot, kimi; antigravity not supported yet)"
+        "  tk login <provider>  OAuth login (openai, claude, grok, gemini, copilot, kimi, openrouter; antigravity not supported yet)"
     );
     println!("  /login [provider]     OAuth login from the TUI");
     println!("  /providers             Search providers and API-key setup");

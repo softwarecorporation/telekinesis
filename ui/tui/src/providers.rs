@@ -60,6 +60,25 @@ pub(crate) fn configured_provider_id(
         .cloned()
 }
 
+pub(crate) fn login_options() -> impl Iterator<Item = (&'static str, &'static str)> {
+    use rs_ai_oauth::OAuthProvider::*;
+    rs_ai_oauth::OAuthProvider::all()
+        .iter()
+        .map(|provider| {
+            let label = match provider {
+                ChatGpt => "ChatGPT Codex",
+                Xai => "xAI Grok",
+                Claude => "Anthropic Claude",
+                Gemini => "Google Gemini",
+                Antigravity => "Antigravity (not supported yet)",
+                Copilot => "GitHub Copilot",
+                Kimi => "Kimi",
+            };
+            (provider.name(), label)
+        })
+        .chain([("openrouter", "OpenRouter (uses credits)")])
+}
+
 pub(crate) fn run_login(provider: Option<&str>) -> anyhow::Result<()> {
     // Ask rather than assume. Silently defaulting to one provider sends the
     // user through an OAuth flow for an account they may not even have.
@@ -67,10 +86,17 @@ pub(crate) fn run_login(provider: Option<&str>) -> anyhow::Result<()> {
         Some(name) => name,
         None => choose_provider()?,
     };
+    if provider.eq_ignore_ascii_case("openrouter") {
+        println!("OpenRouter will issue an API key that spends your credits. tk saves it in ~/.telekinesis/keys.json.");
+        let key = rs_ai_oauth::openrouter::login()?;
+        provider_catalog::save_provider_key("openrouter", key.expose_secret())
+            .map_err(anyhow::Error::msg)?;
+        println!("OpenRouter key saved. OPENROUTER_API_KEY takes precedence when set.");
+        return Ok(());
+    }
     let Some(oauth) = oauth_provider(provider) else {
-        let available = rs_ai_oauth::OAuthProvider::all()
-            .iter()
-            .map(rs_ai_oauth::OAuthProvider::name)
+        let available = login_options()
+            .map(|(name, _)| name)
             .collect::<Vec<_>>()
             .join(", ");
         anyhow::bail!("Unknown provider: {provider}. Available: {available}");
@@ -157,29 +183,20 @@ pub(crate) fn providers_summary(app: &App) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let oauth = [
-        ("ChatGPT Codex", "openai"),
-        ("Claude", "claude"),
-        ("xAI", "grok"),
-        ("Google Gemini", "gemini"),
-        ("GitHub Copilot", "copilot"),
-        ("Kimi", "kimi"),
-        ("Antigravity", "antigravity"),
-    ]
-    .iter()
-    .map(|(name, id)| {
-        let status = match (provider_is_configured(id), *id) {
-            // Antigravity serves the Cloud Code Assist protocol, which tk
-            // has no client for; do not claim the login is usable.
-            (true, "antigravity") => "not supported yet (login saved, unused)",
-            (false, "antigravity") => "not supported yet",
-            (true, _) => "configured",
-            (false, _) => "not configured",
-        };
-        format!("  {name:<25} {status}")
-    })
-    .collect::<Vec<_>>()
-    .join("\n");
+    let oauth = login_options()
+        .map(|(id, name)| {
+            let status = match (provider_is_configured(id), id) {
+                // Antigravity serves the Cloud Code Assist protocol, which tk
+                // has no client for; do not claim the login is usable.
+                (true, "antigravity") => "not supported yet (login saved, unused)",
+                (false, "antigravity") => "not supported yet",
+                (true, _) => "configured",
+                (false, _) => "not configured",
+            };
+            format!("  {name:<25} {status}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let credentials = rs_ai_oauth::credentials::credentials_dir()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "unavailable".to_string());
@@ -194,8 +211,8 @@ pub(crate) fn providers_summary(app: &App) -> String {
 
 pub(crate) fn choose_provider() -> anyhow::Result<&'static str> {
     println!("Which provider do you want to log in with?");
-    for (index, provider) in rs_ai_oauth::OAuthProvider::all().iter().enumerate() {
-        println!("  {}) {}", index + 1, provider.name());
+    for (index, (name, _)) in login_options().enumerate() {
+        println!("  {}) {}", index + 1, name);
     }
     loop {
         print!("Provider: ");
@@ -205,13 +222,9 @@ pub(crate) fn choose_provider() -> anyhow::Result<&'static str> {
             anyhow::bail!("Provider selection cancelled");
         }
         let choice = choice.trim().to_ascii_lowercase();
-        if let Some(provider) = rs_ai_oauth::OAuthProvider::all()
-            .iter()
+        if let Some((_, (provider, _))) = login_options()
             .enumerate()
-            .find(|(index, provider)| {
-                choice == (index + 1).to_string() || choice == provider.name()
-            })
-            .map(|(_, provider)| provider.name())
+            .find(|(index, (name, _))| choice == (index + 1).to_string() || choice == *name)
         {
             return Ok(provider);
         }
@@ -736,10 +749,10 @@ mod tests {
     }
 
     #[test]
-    fn setup_providers_uses_stored_openai_xai_and_google_keys() {
+    fn setup_providers_uses_stored_api_keys() {
         let _lock = env_lock();
         let dir = tempfile::tempdir().unwrap();
-        let _unset = ["OPENAI_API_KEY", "XAI_API_KEY"]
+        let _unset = ["OPENAI_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"]
             .into_iter()
             .chain(GOOGLE_KEY_ENV)
             .map(|var| EnvVar::set(var, None))
@@ -749,7 +762,8 @@ mod tests {
             Some(dir.path().join("keys.json").to_str().unwrap()),
         );
         let _creds = EnvVar::set("RS_AI_CREDENTIALS_DIR", dir.path().to_str());
-        for id in ["openai", "xai", "google"] {
+        let ids = ["openai", "xai", "google", "openrouter"];
+        for id in ids {
             provider_catalog::save_provider_key(id, "stored-test-key").unwrap();
         }
 
@@ -758,10 +772,10 @@ mod tests {
         let targets = crate::models::live_models_targets(&["google".to_string()]);
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].key, "stored-test-key");
-        for id in ["openai", "xai", "google"] {
+        for id in ids {
             let _ = provider_catalog::delete_provider_key(id);
         }
-        for id in ["openai", "xai", "google"] {
+        for id in ids {
             assert!(find(&configured, id).is_some(), "stored {id} key ignored");
         }
     }
