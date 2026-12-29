@@ -4,6 +4,8 @@ import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+MODEL = sys.argv[1] if len(sys.argv) > 1 else 'gpt-6-luna'
+
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -12,7 +14,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
-        self.wfile.write(b'{"object":"list","data":[{"id":"gpt-6-luna","object":"model"}]}')
+        self.wfile.write(json.dumps({'object': 'list', 'data': [{'id': MODEL, 'object': 'model'}]}).encode())
 
     def do_POST(self):
         size = int(self.headers.get('Content-Length', 0))

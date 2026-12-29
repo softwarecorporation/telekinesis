@@ -1,0 +1,119 @@
+"""Grade a captured git diff locally with the suite's official Docker verifier."""
+
+import ast
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import tempfile
+import tomllib
+
+
+def replay_source(run, suite, task_name):
+    return run / 'model.patch' if suite == 'deep' else run / 'reference' / task_name / 'agent/model.patch'
+
+
+def required_tests(trial, suite):
+    config = json.loads((Path(trial['task_id']['path']) / 'tests/config.json').read_text())
+    if suite == 'deep':
+        if not any(name.strip() for name in config['f2p_node_ids']):
+            raise RuntimeError('DeepSWE requires at least one fail-to-pass test')
+        return {f'[{bucket}] {name.strip()}' for bucket in ('f2p', 'p2p')
+                for name in config[bucket + '_node_ids'] if name.strip()}
+    required = set()
+    for key in ('fail_to_pass', 'pass_to_pass'):
+        # Pro fixtures contain both lists and serialized lists of strings.
+        names = config[key]
+        required.update(ast.literal_eval(names) if isinstance(names, str) else names)
+    return required
+
+
+def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
+    if suite not in ('deep', 'pro'):
+        raise ValueError(f'Unknown suite: {suite}')
+    task = task.resolve(strict=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    run = Path(tempfile.mkdtemp(prefix=f'{suite}-', dir=folder.resolve()))
+    job = run / 'grade'
+    source = replay_source(run, suite, task.name)
+    env = {k: os.environ[k] for k in ('PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT') if k in os.environ}
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    if suite == 'deep':
+        config = tomllib.loads((task / 'task.toml').read_text())
+        if config['verifier']['environment_mode'] != 'separate':
+            raise ValueError('DeepSWE requires a separate verifier')
+        env.update(PYTHONPATH=str(Path(__file__).resolve().parent), DOCKER_DEFAULT_PLATFORM='linux/amd64')
+        cmd = ['pier', 'run', '--agent-import-path', 'pier_replay:ReplayAgent',
+               '--ak', f'patch={source}', '--ak', f"base={config['metadata']['base_commit_hash']}"]
+    else:
+        # Official V2 replay looks up instance_*/result.json in a source job.
+        reference = run / 'reference' / task.name
+        source.parent.mkdir(parents=True)
+        (reference / 'result.json').write_text(json.dumps({'task_name': task.name}))
+        env['PYTHONPATH'] = str(task.parents[1] / 'tooling')
+        cmd = ['harbor', 'run', '-a', 'patch_replay:PatchReplayAgent', '--model', 'replay',
+               '--ak', f'source_job={reference.parent}']
+    shutil.copyfile(patch, source)
+    with (run / 'cli.log').open('w') as log:
+        sp.run([*cmd, '-p', task, '--jobs-dir', run, '--job-name', job.name, '--max-retries', '0'],
+               cwd=run, env=env, stdout=log, stderr=sp.STDOUT, check=True)
+    trial = verified_trial(run, suite, task.name, patch.read_bytes())
+    (folder / 'accepted_job').write_text(run.name)
+    return bool(trial['verifier_result']['rewards']['reward'])
+
+
+def verified_trial(run: Path, suite: str, task_name: str, patch: bytes) -> dict:
+    source = replay_source(run, suite, task_name)
+    if source.read_bytes() != patch:
+        raise RuntimeError(f'Replay source differs from generated patch: {run}')
+    job = run / 'grade'
+    result = json.loads((job / 'result.json').read_text())
+    stats = result['stats']
+    if (not result['finished_at'] or result['n_total_trials'] != 1
+            or stats['n_completed_trials'] != 1 or stats['n_errored_trials']):
+        raise RuntimeError(f'Incomplete or failed job: {job}')
+    trial_path, = job.glob('*/result.json')
+    trial = json.loads(trial_path.read_text())
+    if (trial['exception_info'] is not None or not trial['finished_at']
+            or trial['task_name'].split('/')[-1] != task_name):
+        raise RuntimeError(f'Failed trial: {trial_path}')
+    rewards = trial['verifier_result']['rewards']
+    reward = rewards['reward']
+    if type(reward) not in (int, float) or reward not in (0, 1):
+        raise RuntimeError(f'Invalid reward {reward!r}: {trial_path}')
+
+    root = trial_path.parent
+    verifier = root / 'verifier'
+    output = (verifier / 'test-stdout.txt').read_text(errors='replace')
+    if suite == 'deep':
+        raw = json.loads((verifier / 'reward.json').read_text())['reward']
+        collected = root / 'artifacts/model.patch'
+        marker = 'model.patch applied' if patch else 'no model.patch submitted'
+        if rewards.get('apply_failed') and reward == 0:
+            marker = 'model.patch failed to apply'
+        if marker not in output or collected.read_bytes() != patch:
+            raise RuntimeError(f'DeepSWE patch not reproduced: {root}')
+        if reward:
+            tests = json.loads((verifier / 'ctrf.json').read_text())['results']['tests']
+    else:
+        raw = float((verifier / 'reward.txt').read_text())
+        replay = json.loads((root / 'agent/replay.json').read_text())
+        expected = str(source) if patch else None
+        if (replay['task'] != task_name or replay['patch'] != expected
+                or (expected and replay['apply_rc'] != 0)):
+            raise RuntimeError(f'Pro patch replay failed: {root}')
+        marker = 'RESULT: PASSED' if reward else 'RESULT: FAILED'
+        tests = json.loads((verifier / 'output.json').read_text())['tests']
+        if marker not in output.splitlines() or not tests:
+            raise RuntimeError(f'Pro verifier did not complete: {root}')
+    if type(raw) not in (int, float) or raw != reward:
+        raise RuntimeError(f'Raw reward differs from trial: {root}')
+    if reward:
+        required = required_tests(trial, suite)
+        status = 'passed' if suite == 'deep' else 'PASSED'
+        passed = {t['name'] for t in tests if t['status'] == status}
+        # DeepSWE emits one row per required test. Pro also reports unrelated tests.
+        if not required or not required <= passed or (suite == 'deep' and len(tests) != len(required)):
+            raise RuntimeError(f'Pass without all required tests: {root}')
+    return trial

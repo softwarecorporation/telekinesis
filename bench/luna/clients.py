@@ -1,8 +1,7 @@
 """Linux ARM64 clients for fresh, networkless containers.
 
 Run `python3 bench/luna/clients.py` on the host to install the pinned releases.
-The meter forces reasoning effort to none, including for Chat clients that
-disable reasoning by omitting the field.
+The meter enforces the same reasoning effort for all clients.
 """
 
 import json
@@ -10,11 +9,11 @@ import shlex
 from pathlib import Path
 
 HOME = Path('/tmp/agent')
-MODEL = 'gpt-6-luna'
-QUALIFIED = 'luna/' + MODEL
 
 
-def command(name, base_url, token, prompt):
+def command(name, base_url, token, prompt, model_id='gpt-6-luna'):
+    MODEL = model_id
+    QUALIFIED = 'luna/' + MODEL
     path = None
     env = dict(HOME=str(HOME), NO_COLOR='1', LUNA_TOKEN=token, SHELL='/bin/bash')
     binary = '/opt/clients/' + name

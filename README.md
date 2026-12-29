@@ -12,20 +12,42 @@ stdio.
 
 ## Speed, memory and accuracy
 
+The [Astra evaluation protocol](bench/luna/ASTRA.md) covers a separate sample of
+12 DeepSWE and 12 SWE-bench Pro V2 issues, with five attempts per issue for each
+of nine configurations. The comparison is in progress. Each agent gets the
+official task timeout without a shared request cap. We exclude the
+[calibration and capped attempts](bench/luna/ASTRA.md#calibration-and-capped-attempts-stay-separate-from-the-comparison)
+and post-fix retests from matched means.
+
+In a [separate 50-request aiomonitor retest](bench/luna/ASTRA.md#aiomonitor-delegation-retest),
+tk passed 5/5 attempts after we changed its guidance to keep a new API and its
+callers with one agent. The previous build passed 0/5. Mean estimated cost fell from
+$1.598 to $1.255, but mean time rose from 254 to 309 seconds on this issue.
+
+In a [retest without a shared request cap](bench/luna/ASTRA.md#aiomonitor-retest-without-a-shared-request-cap),
+tk also passed 5/5 on aiomonitor, averaging 27 requests, 277.73 seconds, 440.87 MiB
+peak memory and $1.177 per attempt. These are five runs of one selected issue.
+
+### GPT-6 Luna on Pikachu’s 24 tasks
+
 The [tk 0.6.32 candidate](https://github.com/softwarecorporation/telekinesis/commit/ff7611ee7109a1ec6e5c9dbd9309eda62c783c69) passed **79/120 attempts**, up from 73/120 for
 0.6.31. We ran [Pikachu’s 24 tasks](https://github.com/govijr/Pikachu/tree/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash)
 five times per CLI with GPT-6 Luna, reasoning off and a 50-request limit.
 These are our Linux ARM64 runs with adapted offline graders. Pikachu’s
 original report used a different model and setup.
 
-| CLI | Verifier passes | Tasks passed 5/5 | Median wall | Median peak memory | Median requests |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| tk 0.6.31 | 73/120 | 11/24 | 19.01 s | 11.86 MiB | 14 |
-| tk 0.6.32 candidate | 79/120 | 14/24 | 9.37 s | 12.29 MiB | 6 |
-| [Pikachu](https://github.com/govijr/Pikachu) | 78/120 | 10/24 | 9.06 s | 18.64 MiB | 6 |
-| [Crush](https://github.com/charmbracelet/crush) | 76/120 | 14/24 | 11.52 s | 41.92 MiB | 7 |
+These are **not official DeepSWE or SWE-bench Pro scores**. Both tables use
+arithmetic means. Accuracy averages the five rounds, with the lowest and
+highest round in parentheses. All-attempt times include failures and timeouts.
 
-Wall time includes inference and tools on the 65 task/repeat pairs where
+| CLI | Verifier passes | Mean accuracy | Tasks passed 5/5 | Wall, all | Wall, shared | Peak memory | Requests |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tk 0.6.31 | 73/120 | 60.83% (58.33–62.50) | 11/24 | 59.15 s | 23.70 s | 18.58 MiB | 22.74 |
+| tk 0.6.32 candidate | 79/120 | 65.83% (62.50–66.67) | 14/24 | 43.71 s | 11.28 s | 26.07 MiB | 16.96 |
+| [Pikachu](https://github.com/govijr/Pikachu) | 78/120 | 65.00% (62.50–70.83) | 10/24 | 44.31 s | 11.30 s | 33.68 MiB | 14.89 |
+| [Crush](https://github.com/charmbracelet/crush) | 76/120 | 63.33% (62.50–66.67) | 14/24 | 58.45 s | 13.73 s | 63.47 MiB | 17.90 |
+
+Wall time includes inference and tools. Shared time covers the 65 task/repeat pairs where
 all four passed and exited cleanly in time. **All 65 were local tasks.**
 Memory covers the agent container
 and its children. Memory and requests include failures. The candidate ran
@@ -46,20 +68,20 @@ improvement on this separate sample and have no successful times to compare.
 
 ### Nine CLIs on the same 16 local tasks
 
-These results include the local attempts above. Wall time uses the 41 pairs
+These results include the local attempts above. Shared time uses the 41 pairs
 all nine CLIs passed cleanly. The five additional CLIs ran only this subset.
 
-| CLI | Verifier passes | Tasks passed 5/5 | Median wall | Median peak memory |
-| --- | ---: | ---: | ---: | ---: |
-| tk 0.6.31 | 71/80 | 11/16 | 18.85 s | 9.18 MiB |
-| tk 0.6.32 candidate | 76/80 | 14/16 | 8.44 s | 9.00 MiB |
-| Pikachu | 74/80 | 10/16 | 8.65 s | 15.66 MiB |
-| Crush | 76/80 | 14/16 | 10.99 s | 36.74 MiB |
-| [Codex](https://github.com/openai/codex) | 62/80 | 10/16 | 7.09 s | 44.98 MiB |
-| [FX](https://github.com/vercel-labs/fx) | 75/80 | 11/16 | 9.24 s | 12.73 MiB |
-| [Oh My Pi](https://github.com/can1357/oh-my-pi) | 73/80 | 13/16 | 11.66 s | 408.37 MiB |
-| [OpenCode](https://github.com/anomalyco/opencode) | 66/80 | 10/16 | 12.72 s | 302.11 MiB |
-| [Pi](https://github.com/earendil-works/pi) | 53/80 | 9/16 | 8.06 s | 82.10 MiB |
+| CLI | Verifier passes | Mean accuracy | Tasks passed 5/5 | Wall, all | Wall, shared | Peak memory |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tk 0.6.31 | 71/80 | 88.75% (81.25–93.75) | 11/16 | 26.65 s | 22.89 s | 10.25 MiB |
+| tk 0.6.32 candidate | 76/80 | 95.00% (93.75–100.00) | 14/16 | 13.00 s | 10.76 s | 10.44 MiB |
+| Pikachu | 74/80 | 92.50% (87.50–100.00) | 10/16 | 13.99 s | 10.68 s | 16.61 MiB |
+| Crush | 76/80 | 95.00% (93.75–100.00) | 14/16 | 14.67 s | 13.98 s | 43.96 MiB |
+| [Codex](https://github.com/openai/codex) | 62/80 | 77.50% (62.50–81.25) | 10/16 | 7.76 s | 7.95 s | 83.86 MiB |
+| [FX](https://github.com/vercel-labs/fx) | 75/80 | 93.75% (87.50–100.00) | 11/16 | 14.65 s | 12.46 s | 14.65 MiB |
+| [Oh My Pi](https://github.com/can1357/oh-my-pi) | 73/80 | 91.25% (81.25–93.75) | 13/16 | 13.97 s | 14.21 s | 436.78 MiB |
+| [OpenCode](https://github.com/anomalyco/opencode) | 66/80 | 82.50% (75.00–87.50) | 10/16 | 19.34 s | 14.12 s | 315.05 MiB |
+| [Pi](https://github.com/earendil-works/pi) | 53/80 | 66.25% (56.25–75.00) | 9/16 | 9.57 s | 8.72 s | 88.21 MiB |
 
 [Reproduce the tables and inspect the setup](bench/luna/README.md) ·
 [Trial data](bench/luna/results.jsonl) · [Earlier HumanEval pilot](bench/comparison/README.md)

@@ -172,6 +172,9 @@ fn handle_sse_block(
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if let Some(usage) = crate::openai_chat::parse_token_usage(&event["response"]["usage"]) {
+        let _ = tx.send(Ok(StreamEvent::Usage(usage)));
+    }
     match event_type {
         "response.output_text.delta" | "response.reasoning_summary_text.delta" => {
             let delta = event
@@ -373,6 +376,7 @@ mod tests {
             r#"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c1","name":"read","arguments":""}}"#,
             r#"data: {"type":"response.function_call_arguments.delta","output_index":0,"call_id":"c1","delta":"{\"path\":\""}"#,
             r#"data: {"type":"response.function_call_arguments.done","output_index":0,"call_id":"c1","arguments":"{\"path\":\"a.txt\"}"}"#,
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"input_tokens_details":{"cached_tokens":4}}}}"#,
             "data: [DONE]",
         ];
         for block in blocks {
@@ -381,11 +385,17 @@ mod tests {
         drop(tx);
 
         let mut deltas = Vec::new();
+        let mut counts = Vec::new();
         while let Ok(item) = rx.try_recv() {
-            if let StreamEvent::Delta(delta) = item.unwrap() {
-                deltas.push(delta);
+            match item.unwrap() {
+                StreamEvent::Delta(delta) => deltas.push(delta),
+                StreamEvent::Usage(u) => {
+                    counts.push((u.input_tokens, u.output_tokens, u.cache_read_tokens))
+                }
+                _ => {}
             }
         }
+        assert_eq!(counts, [(12, 3, 4)]);
         assert_eq!(
             deltas,
             vec!["Hello ".to_string(), "thinking...".to_string()]

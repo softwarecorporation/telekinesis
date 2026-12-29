@@ -6,12 +6,11 @@ use futures::stream;
 use futures::StreamExt;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use rx4::agent::ToolCall;
-use rx4::cost::TokenUsage;
 use rx4::provider::{Message, Provider, ProviderError, StreamEvent, StreamResult};
 use serde_json::{json, Value};
 
 use crate::codex_provider::{messages_to_responses_input, tools_to_responses_tools};
-use crate::openai_chat::{feed_sse, session_id, OpenAiChatProvider};
+use crate::openai_chat::{feed_sse, parse_token_usage, session_id, OpenAiChatProvider};
 
 /// Base URL for OpenCode Go chat/completions models such as DeepSeek.
 pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
@@ -319,7 +318,7 @@ fn handle_sse_block(
             if let Some(usage) = event
                 .get("response")
                 .and_then(|response| response.get("usage"))
-                .and_then(responses_usage)
+                .and_then(parse_token_usage)
             {
                 let _ = tx.send(Ok(StreamEvent::Usage(usage)));
             }
@@ -341,22 +340,6 @@ fn handle_sse_block(
 
 pub fn provider_arc(api_key: impl Into<String>) -> Arc<dyn Provider> {
     Arc::new(OpencodeGoProvider::new(api_key))
-}
-
-fn responses_usage(value: &Value) -> Option<TokenUsage> {
-    let number = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
-    let usage = TokenUsage {
-        input_tokens: number("input_tokens"),
-        output_tokens: number("output_tokens"),
-        cache_read_tokens: value
-            .get("input_tokens_details")
-            .and_then(|details| details.get("cached_tokens"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize,
-        cache_write_tokens: 0,
-    };
-    (usage.input_tokens > 0 || usage.output_tokens > 0 || usage.cache_read_tokens > 0)
-        .then_some(usage)
 }
 
 #[cfg(test)]
@@ -503,7 +486,7 @@ mod tests {
         let mut calls = BTreeMap::new();
         handle_sse_block(
             "OpenCode Go",
-            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"input_tokens_details":{"cached_tokens":4}}}}"#,
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":3,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":7}}}}"#,
             &tx,
             &mut calls,
         )
@@ -519,5 +502,6 @@ mod tests {
         assert_eq!(usages[0].input_tokens, 12);
         assert_eq!(usages[0].output_tokens, 3);
         assert_eq!(usages[0].cache_read_tokens, 4);
+        assert_eq!(usages[0].cache_write_tokens, 7);
     }
 }

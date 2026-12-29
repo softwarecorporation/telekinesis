@@ -38,11 +38,28 @@ pub(crate) fn review_request(target: &str) -> String {
     )
 }
 
+fn cost_limit_warning(agent: &Agent) -> &'static str {
+    if agent.budget.as_ref().is_some_and(|b| b.max_cost.is_some())
+        && agent.pricing_registry.get(&agent.model).is_none()
+    {
+        "\n\nNo price for this model. Its requests won't count toward the cost limit. Use /budget time or /budget turns."
+    } else {
+        ""
+    }
+}
+
 pub(crate) fn budget_summary(agent: &Agent) -> String {
     match &agent.budget {
         Some(budget) => format!(
-            "Budget: max_cost={:?}, max_duration={:?}s, max_turns={}",
-            budget.max_cost, budget.max_duration_seconds, agent.max_tool_iterations
+            "Budget: max_cost={}, max_duration={}, max_turns={}{}",
+            budget
+                .max_cost
+                .map_or_else(|| "unset".into(), |v| format!("${v:.4}")),
+            budget
+                .max_duration_seconds
+                .map_or_else(|| "unset".into(), |v| format!("{v}s")),
+            agent.max_tool_iterations,
+            cost_limit_warning(agent)
         ),
         None => format!(
             "No cost/time budget set; max_turns={}",
@@ -77,7 +94,10 @@ pub(crate) fn apply_budget_command(agent: &mut Agent, arg: &str) -> String {
                 let mut budget = agent.budget.clone().unwrap_or_default();
                 budget.max_cost = Some(cost);
                 agent.budget = Some(budget);
-                format!("Budget max_cost set to ${cost:.4}")
+                format!(
+                    "Budget max_cost set to ${cost:.4}{}",
+                    cost_limit_warning(agent)
+                )
             }
             _ => "Invalid cost; use a positive finite USD amount.".to_string(),
         },

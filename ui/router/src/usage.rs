@@ -79,14 +79,18 @@ impl UsageLog {
 
     pub fn total_tokens(&self) -> u64 {
         self.providers
-            .values()
-            .map(|row| {
-                row.input_tokens
-                    .saturating_add(row.output_tokens)
-                    .saturating_add(row.cache_read_tokens)
-                    .saturating_add(row.cache_write_tokens)
+            .iter()
+            .map(|(id, row)| {
+                let total = row.input_tokens.saturating_add(row.output_tokens);
+                if crate::by_id(id).is_some_and(|spec| spec.api == crate::ProviderApi::Anthropic) {
+                    total
+                        .saturating_add(row.cache_read_tokens)
+                        .saturating_add(row.cache_write_tokens)
+                } else {
+                    total
+                }
             })
-            .sum()
+            .fold(0, u64::saturating_add)
     }
 }
 
@@ -184,12 +188,13 @@ mod tests {
 
     fn with_temp_log<F: FnOnce()>(f: F) {
         let n = ISOLATE.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("tk-usage-test-{n}"));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!("tk-usage-test-{n}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
         let path = dir.join("usage.json");
         std::env::set_var("TELEKINESIS_USAGE_PATH", &path);
         f();
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
         std::env::remove_var("TELEKINESIS_USAGE_PATH");
     }
 
@@ -198,7 +203,8 @@ mod tests {
         with_temp_log(|| {
             record_turn("clinepass", 10, 4, 1, 0);
             record_turn("clinepass", 5, 2, 0, 0);
-            record_turn("openai", 3, 1, 0, 0);
+            record_turn("openai", 3, 1, 2, 1);
+            record_turn("anthropic", 1, 2, 7, 3);
             let log = load_log();
             assert_eq!(log.providers["clinepass"].requests, 2);
             assert_eq!(log.providers["clinepass"].input_tokens, 15);
@@ -206,8 +212,8 @@ mod tests {
             let table = format_table(&log);
             assert!(table.contains("clinepass"));
             assert!(table.contains("openai"));
-            assert!(table.contains("3 req"));
-            assert_eq!(format_short(&log), "3 req · 26 tok");
+            assert!(table.contains("4 req"));
+            assert_eq!(format_short(&log), "4 req · 38 tok");
         });
     }
 

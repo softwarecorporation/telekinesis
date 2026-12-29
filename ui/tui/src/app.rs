@@ -2136,6 +2136,11 @@ impl App {
             }
             Rx4Event::Usage { usage, .. } => {
                 self.input_tokens += usage.input_tokens;
+                // Anthropic reports uncached input. Count the whole prompt now,
+                // before a later model switch can change how we interpret it.
+                if self.model_provider.as_deref() == Some("anthropic") {
+                    self.input_tokens += usage.cache_read_tokens + usage.cache_write_tokens;
+                }
                 self.output_tokens += usage.output_tokens;
                 self.cache_read_tokens += usage.cache_read_tokens;
                 self.cache_write_tokens += usage.cache_write_tokens;
@@ -3385,7 +3390,13 @@ mod tests {
     fn budget_command_exposes_bounded_turn_controls() {
         let mut agent = rx4::agent::Agent::new();
         assert!(budget_summary(&agent).contains("max_turns=50"));
-        assert!(apply_budget_command(&mut agent, "cost 1.25").contains("1.2500"));
+        agent.set_model("unpriced-model");
+        let confirmation = apply_budget_command(&mut agent, "cost 1.25");
+        assert!(confirmation.contains("1.2500"));
+        assert!(confirmation.contains("No price"));
+        assert!(budget_summary(&agent).contains("No price"));
+        agent.set_model("gpt-4o");
+        assert!(!budget_summary(&agent).contains("No price"));
         assert!(apply_budget_command(&mut agent, "time 90").contains("90s"));
         assert_eq!(
             apply_budget_command(&mut agent, "turns 7"),
@@ -3404,6 +3415,30 @@ mod tests {
         assert_eq!(agent.max_tool_iterations, super::MAX_BUDGET_TURNS);
         assert!(apply_budget_command(&mut agent, "clear").contains("reset to 50"));
         assert_eq!(agent.max_tool_iterations, 50);
+    }
+
+    #[test]
+    fn cost_counts_cached_input_once_across_provider_switches() {
+        let mut app = App::new();
+        let agent = Arc::new(Mutex::new(rx4::agent::Agent::new()));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for (provider, input) in [("anthropic", 10), ("openai", 100)] {
+            app.model_provider = Some(provider.into());
+            app.handle_rx4_event(super::Rx4Event::Usage {
+                model: "test".into(),
+                estimated: false,
+                usage: rx4::cost::TokenUsage {
+                    input_tokens: input,
+                    output_tokens: 5,
+                    cache_read_tokens: 70,
+                    cache_write_tokens: 20,
+                },
+            });
+        }
+        handle_slash_command(&mut app, "/cost", &agent, &tx);
+        assert!(app.messages.iter().any(|message| {
+            message.content.contains("200 tokens") && message.content.contains("70.0%")
+        }));
     }
 
     #[test]
@@ -4247,6 +4282,10 @@ mod tests {
         assert_eq!(
             tool_result_summary("bash", "permission denied\n(exit code: -1)", false),
             "failed · exit -1"
+        );
+        assert_eq!(
+            tool_result_summary("bash", "(exit code: 23)\nnested log\n(exit code: 4)", false),
+            "failed · exit 23"
         );
         assert_eq!(tool_result_summary("bash", "hello\n", false), "hello");
     }

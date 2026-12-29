@@ -57,6 +57,10 @@ Default non-TTY / `tk exec` is yolo (`AlwaysAllow`); `--no-yolo` denies
 Ask-class tools. `--model` overrides the first configured provider's default
 model (used by the AVO loop in [AVO.md](AVO.md)).
 
+Before returning, `tk exec` stops any programs it still manages through the
+`exec` tool, even if the turn failed. It reports an error if it cannot confirm
+cleanup. Use a service manager for programs that must outlive the CLI.
+
 `tk acp` is the Agent Client Protocol host: JSON-RPC 2.0, one request per
 stdin line, one response per stdout line. Methods: `initialize`,
 `session/new`, `session/list`, `session/prompt`, `session/cancel`. Same
@@ -226,8 +230,20 @@ built-ins (and MCP tools when built with `--features mcp`), while `coding` also
 enables subagents. `cu_*` needs `--features computer-use` (or `full`);
 `web_search` needs `--features search` (or `full`); MCP discover/register needs
 `--features mcp` (or `full`). `TK_TOOL_PROFILE` cannot add compiled-out tools.
-Budget controls cap a run at 24 hours or 1,000 tool iterations; larger values
-are accepted but clamped and reported as such.
+
+`/budget time` accepts up to 24 hours in seconds. `/budget turns` accepts up
+to 1,000 tool iterations. Both commands report when they lower a larger value.
+`/budget cost` checks estimated spend after each model response. A request can
+cross the limit. If the active model has no price, `/budget` warns that its
+requests do not count. A worker that the model launches with `spawn_agent`
+starts with the parent's remaining budget and tracks its own spend. Workers
+do not share a spending cap.
+
+For `gpt-6.3-astra`, `/cost` and `/budget cost` use [OpenAI's standard
+rates](https://developers.openai.com/api/docs/pricing/) with 30-minute cache
+writes. If a prompt exceeds 272,000 tokens, including cached input, the
+long-context rates apply to the whole request. `/cost` estimates main-agent
+spend only. Other service tiers and cache lifetimes can change the bill.
 
 Model, scope, and effort are persisted to `~/.telekinesis/prefs.json`.
 
