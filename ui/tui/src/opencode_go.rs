@@ -10,7 +10,9 @@ use rx4::provider::{Message, Provider, ProviderError, StreamEvent, StreamResult}
 use serde_json::{json, Value};
 
 use crate::codex_provider::{messages_to_responses_input, tools_to_responses_tools};
-use crate::openai_chat::{feed_sse, parse_token_usage, session_id, OpenAiChatProvider};
+use crate::openai_chat::{
+    feed_sse, parse_token_usage, session_id, stream_idle_timeout, OpenAiChatProvider,
+};
 
 /// Base URL for OpenCode Go chat/completions models such as DeepSeek.
 pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
@@ -97,7 +99,7 @@ impl ResponsesStream {
         }
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent, ProviderError>>();
-        tokio::spawn(self.pump(response.bytes_stream(), tx));
+        tokio::spawn(self.pump(response.bytes_stream(), tx, stream_idle_timeout()));
 
         let stream = stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
@@ -109,11 +111,21 @@ impl ResponsesStream {
         self,
         mut stream: impl futures::Stream<Item = Result<T, E>> + Unpin,
         tx: tokio::sync::mpsc::UnboundedSender<Result<StreamEvent, ProviderError>>,
+        idle_timeout: std::time::Duration,
     ) {
         let mut buffer = Vec::new();
         let mut calls = BTreeMap::new();
         loop {
-            let next = stream.next().await;
+            let next = tokio::select! {
+                _ = tx.closed() => return,
+                next = stream.next() => next,
+                _ = tokio::time::sleep(idle_timeout) => {
+                    let _ = tx.send(Err(ProviderError::Stream(format!(
+                        "{} stream idle for {}s", self.name, idle_timeout.as_secs()
+                    ))));
+                    return;
+                }
+            };
             let chunk = match &next {
                 Some(Ok(chunk)) => chunk.as_ref(),
                 None => b"\n\n",
@@ -273,7 +285,7 @@ fn handle_sse_block(
                 }
             }
         }
-        "response.function_call_arguments.delta" => {
+        "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
             let index = event
                 .get("output_index")
                 .and_then(Value::as_u64)
@@ -284,35 +296,15 @@ fn handle_sse_block(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                name: String::new(),
+                name: event["name"].as_str().unwrap_or_default().to_string(),
                 arguments: String::new(),
             });
-            call.arguments.push_str(
-                event
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            );
-        }
-        "response.function_call_arguments.done" => {
-            let index = event
-                .get("output_index")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            let call = calls.entry(index).or_insert_with(|| ToolCall {
-                id: event
-                    .get("call_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                name: String::new(),
-                arguments: String::new(),
-            });
-            call.arguments = event
-                .get("arguments")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            if event_type == "response.function_call_arguments.delta" {
+                call.arguments
+                    .push_str(event["delta"].as_str().unwrap_or_default());
+            } else {
+                call.arguments = event["arguments"].as_str().unwrap_or_default().to_string();
+            }
         }
         "response.completed" | "response.incomplete" => {
             if let Some(usage) = event
@@ -435,6 +427,9 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let data = concat!(
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"🌊\"}\r\n\r\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Reading…\"}\n\n",
+            r#"data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"read","arguments":"{\"path\":\"文.txt\"}"}}"#,
+            "\r\n\r\n",
             "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"output_tokens\":3}}}\n\n",
         );
         ResponsesStream {
@@ -444,13 +439,39 @@ mod tests {
         .pump(
             stream::iter(data.as_bytes().chunks(1).map(Ok::<_, std::io::Error>)),
             tx,
+            stream_idle_timeout(),
         )
         .await;
         assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Delta(s)) if s == "🌊"));
+        assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Delta(s)) if s == "Reading…"));
         assert!(
             matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(u)) if u.output_tokens == 3)
         );
+        assert!(
+            matches!(rx.try_recv().unwrap(), Ok(StreamEvent::ToolCall(c))
+            if c.id == "c1" && c.name == "read" && c.arguments == r#"{"path":"文.txt"}"#)
+        );
         assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn stalled_response_fails_without_dispatching_the_pending_call() {
+        use std::time::Duration;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let chunk = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"name\":\"write\",\"arguments\":\"{}\"}}\n\n";
+        let body = stream::iter([Ok::<_, std::io::Error>(chunk)]).chain(stream::pending());
+        let pump = ResponsesStream {
+            id: "test",
+            name: "test",
+        }
+        .pump(body, tx, Duration::from_millis(25));
+        tokio::time::timeout(Duration::from_secs(5), pump)
+            .await
+            .unwrap();
+        assert!(
+            matches!(rx.try_recv().unwrap(), Err(ProviderError::Stream(s)) if s.contains("idle"))
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -467,7 +488,11 @@ mod tests {
                 id: "test",
                 name: "test",
             }
-            .pump(stream::iter(chunks.map(Ok::<_, std::io::Error>)), tx)
+            .pump(
+                stream::iter(chunks.map(Ok::<_, std::io::Error>)),
+                tx,
+                stream_idle_timeout(),
+            )
             .await;
             if has_usage {
                 assert!(
