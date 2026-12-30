@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 use crate::channel_approver::{ApprovalMode, PendingApproval};
 use crate::host::{self, load_history, save_history, save_prefs, Prefs};
-use crate::host_events::{EventExt, HostSurface};
+use crate::host_events::HostSurface;
 use crate::markdown;
 use crate::models::{
     context_window_for_model, fetch_codex_models, fetch_live_models, fetch_models_dev_fallback,
@@ -2135,7 +2135,7 @@ impl App {
     }
 
     pub(crate) fn handle_rx4_event(&mut self, event: Rx4Event) {
-        if let Some(surface) = event.host_surface() {
+        if let Some(surface) = host::progress_surface(&event) {
             self.render_host_surface(surface);
             return;
         }
@@ -2362,7 +2362,7 @@ impl App {
             Rx4Event::GuardrailStop { tool, reason } => {
                 self.messages.push(ChatMessage {
                     role: "error".to_string(),
-                    content: crate::host_events::stop_message(&tool, &reason),
+                    content: host::stop_message(&tool, &reason),
                     is_tool: false,
                     tool_name: String::new(),
                     tool_call_id: String::new(),
@@ -2432,11 +2432,7 @@ impl App {
                     is_streaming: false,
                 });
             }
-            other => {
-                if let Some(surface) = other.host_surface() {
-                    self.render_host_surface(surface);
-                }
-            }
+            _ => {}
         }
     }
 

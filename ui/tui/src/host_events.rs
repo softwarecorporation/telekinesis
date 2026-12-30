@@ -47,24 +47,7 @@ pub trait EventExt {
 
 impl EventExt for Rx4Event {
     fn host_surface(&self) -> Option<HostSurface> {
-        // rx4 emits a nudge, retry diagnostics and a final GuardrailStop.
-        // Only the nudge and the stop need a transcript row.
-        match self {
-            Rx4Event::RetryReason { layer, .. } if layer == "tool" => None,
-            Rx4Event::Recovery {
-                action: RecoveryKind::Retry | RecoveryKind::Halt,
-                ..
-            } => None,
-            _ => surface_from_event(self),
-        }
-    }
-}
-
-pub(crate) fn stop_message(tool: &str, reason: &str) -> String {
-    if reason.starts_with("stuck tool repeated") {
-        format!("Stopped: {tool} kept repeating the same call.")
-    } else {
-        format!("Stopped on {tool}: {reason}")
+        surface_from_event(self)
     }
 }
 

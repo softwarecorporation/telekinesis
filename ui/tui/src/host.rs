@@ -15,6 +15,29 @@ use crate::tools::{self, McpToolSpec};
 
 const MAX_HISTORY: usize = 100;
 
+pub(crate) fn progress_surface(
+    event: &rx4::agent::Event,
+) -> Option<crate::host_events::HostSurface> {
+    use rx4::agent::{Event, RecoveryKind};
+    // Only the nudge and final GuardrailStop need transcript rows.
+    match event {
+        Event::RetryReason { layer, .. } if layer == "tool" => None,
+        Event::Recovery {
+            action: RecoveryKind::Retry | RecoveryKind::Halt,
+            ..
+        } => None,
+        _ => crate::host_events::surface_from_event(event),
+    }
+}
+
+pub(crate) fn stop_message(tool: &str, reason: &str) -> String {
+    if reason.starts_with("stuck tool repeated") {
+        format!("Stopped: {tool} kept repeating the same call.")
+    } else {
+        format!("Stopped on {tool}: {reason}")
+    }
+}
+
 pub fn config_home() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".telekinesis"))
 }
