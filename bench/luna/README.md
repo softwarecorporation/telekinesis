@@ -11,6 +11,23 @@ This comparison uses `gpt-6-luna` through OpenAI, with reasoning effort forced t
 `none`. Do not compare its measurements directly with upstream's GLM model,
 `max` effort request, older clients, or execution schedule.
 
+## Check native repository edits offline
+
+Run `python3 -B bench/luna/repo_preflight.py /path/to/clients` with the local
+`tk-luna-base` image and regular Linux ARM64 binaries named `tk`, `fx`,
+`opencode`, `codex` and `codex-code-mode-host` in that directory. Use the
+release builds from `clients.py` and the `tk` build under test. The command
+does not pull images, read provider keys or send inference requests.
+
+Each client gets a fresh Git repository without external networking. The
+scripted provider checks the random word returned by a native shell read
+before issuing a second command to write and commit it. It checks the tool
+result, final exit, committed files and clean worktree. `glm-5.3` selects
+client behavior only. These rows are transport checks, never model scores.
+`wall_s` covers CLI invocation through exit. `peak_bytes` is the client
+container's cgroup peak, including setup, child processes and page cache.
+The loopback bridge runs in a separate cgroup.
+
 ## Prepare the host and clients
 
 Use Python 3.12 or newer, Git, curl, tar, and Docker with Linux ARM64 support and
