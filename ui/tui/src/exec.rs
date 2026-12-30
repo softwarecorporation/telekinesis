@@ -314,7 +314,12 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         .then(|| Arc::new(AtomicUsize::new(0)));
     let starts = tool_calls.clone();
     let status = progress.clone();
+    let stop = Arc::new(std::sync::OnceLock::new());
+    let stop_event = stop.clone();
     agent.subscribe(move |event: &Rx4Event| {
+        if let Rx4Event::GuardrailStop { tool, reason } = event {
+            let _ = stop_event.set(crate::host_events::stop_message(tool, reason));
+        }
         if let (Some(count), Rx4Event::ToolExecutionStart(_)) = (&starts, event) {
             count.fetch_add(1, Ordering::Relaxed);
         }
@@ -386,6 +391,9 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     // A one-shot host has no next turn to wait on a managed process. Error exits
     // skip destructors, so close the registry before handling either outcome.
     let mut failures = result.err().into_iter().collect::<Vec<_>>();
+    if let Some(reason) = stop.get() {
+        failures.push(reason.clone());
+    }
     if let Err(error) = agent.exec.shutdown() {
         failures.push(format!("exec process cleanup unconfirmed: {error}"));
     }

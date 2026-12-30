@@ -583,6 +583,7 @@ pub(crate) struct App {
     /// reset the host view without duplicating pricing logic.
     pub(crate) cost_baseline: f64,
     pub(crate) spinner_start: Instant,
+    model_round: usize,
     pub(crate) cursor_start: Instant,
     pub(crate) show_header: bool,
     pub(crate) permission_prompt: bool,
@@ -748,6 +749,7 @@ impl App {
             cost: 0.0,
             cost_baseline: 0.0,
             spinner_start: Instant::now(),
+            model_round: 0,
             cursor_start: Instant::now(),
             show_header: false,
             permission_prompt: false,
@@ -1088,7 +1090,12 @@ impl App {
         }
         if let Some(rx) = self.auto_plan_rx.as_mut() {
             while let Ok((proposal, _respond)) = rx.try_recv() {
-                self.active_plan = bounded_plan_preview(&proposal);
+                // A single command is already visible in the transcript.
+                self.active_plan = if proposal.calls.len() > 1 {
+                    bounded_plan_preview(&proposal)
+                } else {
+                    Vec::new()
+                };
             }
         }
     }
@@ -1282,6 +1289,14 @@ impl App {
     /// The draft itself is never truncated; newlines are shown as return markers.
     pub(crate) fn prepare_frame(&mut self, tpl: &mut Template, width: u16, height: u16) {
         self.update_template(tpl);
+        if self.busy && self.model_round > 0 {
+            let suffix = if width >= 60 {
+                format!("step {} · Esc to stop · {}", self.model_round, self.model)
+            } else {
+                format!("Esc stop · step {}", self.model_round)
+            };
+            tpl.set("active_model", suffix);
+        }
         // Keep context and Ask visible by clipping model details first.
         let context = format!(
             "{}%/{}",
@@ -1720,6 +1735,7 @@ impl App {
     ) {
         self.cancellation_requested = false;
         self.spinner_start = Instant::now();
+        self.model_round = 0;
         self.busy = true;
         if self.mcp_connecting {
             self.pending_mcp_prompt = Some(text);
@@ -2197,7 +2213,9 @@ impl App {
                     });
                 }
             }
-            Rx4Event::TurnStart { .. } => {
+            Rx4Event::TurnStart { turn } => {
+                self.model_round = turn + 1;
+                self.active_plan.clear();
                 self.messages.push(ChatMessage {
                     role: "assistant".to_string(),
                     content: String::new(),
@@ -2344,7 +2362,7 @@ impl App {
             Rx4Event::GuardrailStop { tool, reason } => {
                 self.messages.push(ChatMessage {
                     role: "error".to_string(),
-                    content: format!("Stopped by guardrail on `{tool}`: {reason}"),
+                    content: crate::host_events::stop_message(&tool, &reason),
                     is_tool: false,
                     tool_name: String::new(),
                     tool_call_id: String::new(),
@@ -2564,7 +2582,9 @@ impl App {
                     rx4::RecoveryKind::Retry => "retry",
                     rx4::RecoveryKind::Halt => "halt",
                 };
-                let content = if reason.is_empty() {
+                let content = if matches!(action, rx4::RecoveryKind::Nudge) {
+                    reason
+                } else if reason.is_empty() {
                     format!("recovery {verb}")
                 } else {
                     format!("recovery {verb}: {reason}")
@@ -4224,7 +4244,7 @@ mod tests {
         assert_eq!(app.messages[5].role, "system");
         assert_eq!(
             app.messages[5].content,
-            "recovery nudge: The same tool call is repeating. Change arguments or stop."
+            "The same tool call is repeating. Change arguments or stop."
         );
         assert_eq!(app.messages[6].role, "error");
         assert_eq!(
@@ -4578,6 +4598,11 @@ mod tests {
         assert!(rows[0].contains("thinking · 42s · test-model"), "{rows:?}");
         assert!(rows[1].starts_with("> "));
         assert_eq!(rows.join("\n").matches("test-model").count(), 1);
+
+        app.handle_rx4_event(rx4::agent::Event::TurnStart { turn: 2 });
+        let busy = render(&mut app, 80).join("\n");
+        assert!(busy.contains("step 3 · Esc to stop · test-model"), "{busy}");
+        assert!(render(&mut app, 32).join("\n").contains("Esc stop"));
 
         app.handle_rx4_event(rx4::agent::Event::MessageDelta {
             delta: "Hello".into(),

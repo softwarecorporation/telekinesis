@@ -173,6 +173,12 @@ pub(crate) fn build_session(
     let feedback = std::env::var_os("TK_FEEDBACK").as_deref() != Some(std::ffi::OsStr::new("0"));
     agent.set_feedback_enabled(feedback);
     agent.set_read_tracking_enabled(feedback);
+    // rx4 nudges on the second identical call and halts after three repeats.
+    // Leave cumulative failure stops off: different commands can fail independently.
+    agent.set_guardrails(rx4::guardrails::GuardrailConfig {
+        same_tool_failure_halt_after: 3,
+        ..Default::default()
+    });
     agent.fold_tool_results = true;
     agent.set_progressive_mcp(cfg!(feature = "mcp"));
     subagent_manager.lock().set_tools(agent.tools.clone());

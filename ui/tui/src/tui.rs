@@ -1338,6 +1338,14 @@ pub(crate) fn tool_detail(name: &str, arguments: &str) -> String {
     };
     let key = match name {
         "bash" => "command",
+        "web_fetch" => {
+            return arguments["url"]
+                .as_str()
+                .and_then(|url| reqwest::Url::parse(url).ok())
+                .and_then(|url| url.host_str().map(|host| clean_search_text(host, 120)))
+                .unwrap_or_default();
+        }
+        "web_search" => "query",
         "grep" | "find" => "pattern",
         "spawn_agent" if arguments["name"].as_str().is_none() => "prompt",
         "exec" if arguments["program"].is_string() => "program",
@@ -1882,6 +1890,13 @@ mod tests {
 
     #[test]
     fn background_tools_show_work_instead_of_protocol_details() {
+        assert_eq!(
+            tool_detail(
+                "web_fetch",
+                r#"{"url":"https://example.org/path?q=private"}"#
+            ),
+            "example.org"
+        );
         assert_eq!(tool_result_summary("read", "one\ntwo\n…[truncated, retrieve full output with retrieve_context_artifact reference ctxa-1]", false), "2+ lines");
         assert_eq!(
             tool_detail("spawn_agent", r#"{"prompt":"review tests"}"#),
