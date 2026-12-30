@@ -1,7 +1,7 @@
 """Run one matched DeepSWE quartet. Default to an offline, unscored transport check."""
 
 import argparse
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -14,7 +14,8 @@ from official_grade import grade
 
 
 def digest(path):
-    return sha256(path.read_bytes()).hexdigest()
+    with path.open('rb') as stream:
+        return file_digest(stream, 'sha256').hexdigest()
 
 
 class Probe:
