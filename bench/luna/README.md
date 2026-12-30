@@ -15,10 +15,12 @@ python3 -B bench/luna/holdout_report.py manifest.json runs
 
 The frozen selection excludes prior tasks and filtered prefixes, chooses one task
 per repository in seeded hash order, then deals each language across three panels.
-Keep each campaign separate. Each `runs/<task>.<client>/` must contain `result.json`,
-`model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
+Keep each campaign separate. Each `runs/<task>.<client>/` must contain `generation.json`,
+`result.json`, `model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
 Use the same protocol throughout, one binary per client and one image per task.
-Timeouts and request caps count as failures. Missing trials leave a panel incomplete.
+Each client has 240 seconds and ten responses, including its final answer.
+Timeouts, request caps and truncated responses count as failures. Missing trials
+leave a panel incomplete. Review missing required test results before scoring.
 Only tasks passed by all four clients contribute to time and memory medians.
 Each of the three panels must independently lead the best competitor by at least
 one pass in 20 and use at most 80% of each competitor's median time and peak memory.

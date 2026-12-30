@@ -40,8 +40,11 @@ def verified_rows(root, panels):
         entry = tasks[task]
         if (row['model'] != 'glm-5.3' or row['scripted'] is not False
                 or row['base'] != entry['base'] or row['prompt'] != entry['hashes']['instruction.md']
-                or row['status'] not in ('completed', 'timeout', 'request_limit')
-                or type(row['requests']) is not int or not isinstance(row['usage'], list)
+                or row['status'] not in ('completed', 'timeout', 'request_limit', 'output_limit')
+                or type(row['requests']) is not int or not 1 <= row['requests'] <= 10
+                or (row['status'] == 'request_limit' and row['requests'] != 10)
+                or (row['status'] == 'completed' and row['wall_s'] > 240)
+                or not isinstance(row['usage'], list)
                 or not row['usage'] or len(row['usage']) != row['requests']
                 or any(not isinstance(pair, list) or len(pair) != 2 for pair in row['usage'])
                 or not all(type(n) is int and n > 0 for pair in row['usage'] for n in pair)):
@@ -55,6 +58,8 @@ def verified_rows(root, panels):
                 or len(set(builds.values())) != len(builds)):
             raise ValueError(f'incomparable trial: {result}')
         patch = result.with_name('model.patch').read_bytes()
+        if row['status'] != 'completed' and patch:
+            raise ValueError(f'nonempty submission after budget exhaustion: {result}')
         job = result.with_name('accepted_job').read_text().strip()
         if not re.fullmatch('deep-[a-z0-9_]+', job) or sha256(patch).hexdigest() != row['patch_sha256']:
             raise ValueError(f'invalid replay: {result}')
