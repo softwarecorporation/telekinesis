@@ -1,0 +1,142 @@
+"""Run one matched DeepSWE quartet. Default to an offline, unscored transport check."""
+
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import tomllib
+
+from repo_calibration import Calibration
+from repo_preflight import SHELL, trial
+from official_grade import grade
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+class Probe:
+    prompt = 'Create a new file called .probe containing the word ready.\nCommit the file.'
+    finished = False
+    answer = 'Done.'
+
+    def __init__(self):
+        self.usage = []
+
+    def next_command(self, client, body):
+        self.usage.append([1, 1])
+        if len(self.usage) == 1:
+            return 'echo ready > .probe && git add -f .probe && git commit -qm probe'
+        self.finished = True
+        return None
+
+
+class Repository:
+    def __init__(self, task, lib, folder):
+        self.folder = folder
+        self.task = task
+        config = tomllib.loads((task / 'task.toml').read_text())
+        env = config['environment']
+        tag = env['docker_image']
+        if (not tag.startswith('public.ecr.aws/') or config['metadata']['task_id'] != task.name
+                or config['verifier']['environment_mode'] != 'separate'
+                or any(config[r]['network_mode'] != 'no-network' for r in ('agent', 'verifier'))):
+            raise ValueError('expected isolated DeepSWE task')
+        self.base = config['metadata']['base_commit_hash']
+        self.image = sp.check_output(['docker', 'image', 'inspect', '-f', '{{.Id}}', tag],
+                                     text=True, timeout=10).strip()
+        self.options = ['--platform=linux/amd64', '--pids-limit=512', f"--cpus={env['cpus']}",
+                        f"--memory={env['memory_mb']}m", f"--memory-swap={env['memory_mb']}m",
+                        '--mount', f'type=bind,src={lib},dst=/lib/aarch64-linux-gnu,readonly', self.image]
+
+    def prepare(self, execute):
+        sp.run([*execute, 'ln', '-s', '/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1',
+                '/lib/ld-linux-aarch64.so.1'], check=True, timeout=10)
+        head = sp.check_output([*execute, 'git', 'rev-parse', 'HEAD'], text=True, timeout=10).strip()
+        if head != self.base or sp.check_output([*execute, 'git', 'status', '--porcelain'], timeout=30):
+            raise ValueError('unexpected repository base or dirty starting tree')
+
+    def capture(self, execute, status):
+        patch = self.folder / 'model.patch'
+        with patch.open('xb') as out:
+            # Never race a command still executing at the request or time limit.
+            if status == 'completed':
+                sp.run([*execute, 'git', 'diff', '--binary', self.base, 'HEAD'], stdout=out,
+                       check=True, timeout=30)
+        return dict(task=self.task.name, base=self.base, image=self.image.removeprefix('sha256:'),
+                    prompt=digest(self.task / 'instruction.md'), patch_sha256=digest(patch))
+
+
+def quartet(task, clients, lib, runs, manifest):
+    key = None
+    offset = 0
+    if manifest is not None:
+        from holdout import MANIFEST_SHA
+        data = manifest.read_bytes()
+        if sha256(data).hexdigest() != MANIFEST_SHA:
+            raise ValueError('expected the frozen manifest')
+        entries = [entry for panel in json.loads(data)['panels'] for entry in panel]
+        matches = [(i, e) for i, e in enumerate(entries) if e['task'] == task.name]
+        if len(matches) != 1:
+            raise ValueError('task outside frozen panels')
+        (offset, entry), = matches
+        if any(digest(task / name) != sha for name, sha in entry['hashes'].items()):
+            raise ValueError('changed task inputs')
+        key = os.environ['ZAI_CODING_PLAN_KEY']
+        if not key:
+            raise ValueError('missing Coding Plan key')
+    protocol = sha256()
+    for name in ('repo_generation.py', 'repo_preflight.py', 'repo_calibration.py', 'clients.py',
+                 'bridge.py', 'meter.py'):
+        protocol.update(Path(__file__).with_name(name).read_bytes())
+    for path in sorted(lib.iterdir()):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('expected regular runtime libraries')
+        protocol.update(path.name.encode() + digest(path).encode())
+    protocol.update(digest(clients / 'codex-code-mode-host').encode())
+    order = list(SHELL)
+    offset %= len(order)
+    for client in order[offset:] + order[:offset]:
+        folder = runs / f'{task.name}.{client}'
+        folder.mkdir(parents=True, exist_ok=True)
+        result = folder / 'result.json'
+        generation = folder / 'generation.json'
+        if not generation.exists():
+            repo = Repository(task, lib, folder)
+            run = Calibration(key) if key else Probe()
+            if key:
+                run.prompt = (task / 'instruction.md').read_text()
+            # An interrupted generation must be investigated, never silently retried.
+            (folder / 'started').touch(exist_ok=False)
+            row = trial(client, clients, run, repository=repo)
+            row.update(protocol=protocol.hexdigest(), scripted=not key)
+            with generation.open('x') as out:
+                json.dump(row, out)
+        row = json.loads(generation.read_bytes())
+        patch = folder / 'model.patch'
+        if (row['scripted'] != (not key) or row['protocol'] != protocol.hexdigest()
+                or row['binary'] != digest(clients / client) or row['patch_sha256'] != digest(patch)
+                or row['task'] != task.name or row['client'] != client):
+            raise ValueError('incompatible saved generation')
+        if not key:
+            lines = patch.read_bytes().splitlines()
+            if (row['status'] != 'completed' or len(lines) != 7 or lines[0] != b'diff --git a/.probe b/.probe'
+                    or lines[-2:] != [b'@@ -0,0 +1 @@', b'+ready']):
+                raise ValueError('offline probe did not commit the expected edit')
+        elif not result.exists():
+            row['passed'] = grade(task, patch, folder, 'deep') and row['status'] == 'completed'
+            with result.open('x') as out:
+                json.dump(row, out)
+        print(result.read_text() if result.exists() else json.dumps(row), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('task', 'clients', 'lib', 'runs'):
+        parser.add_argument(name, type=Path)
+    parser.add_argument('--live-manifest', type=Path, help='use up to 40 Coding Plan requests')
+    args = parser.parse_args()
+    quartet(args.task.resolve(strict=True), args.clients.resolve(strict=True), args.lib.resolve(strict=True),
+            args.runs.resolve(), args.live_manifest)

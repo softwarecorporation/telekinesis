@@ -46,9 +46,10 @@ def reply(client, path, body, turn, marker, calibration=None):
     tools = {tool.get('function', tool).get('name') for tool in body['tools']}
     messages = body['input' if codex else 'messages']
     prompt = calibration.prompt if calibration else PROMPT
-    if SHELL[client] not in tools or not any(
-        m.get('role') == 'user' and prompt in str(m['content']) for m in messages
-    ):
+    user_content = (m['content'] for m in messages if m.get('role') == 'user')
+    texts = (content if isinstance(content, str) else ''.join(part['text'] for part in content)
+             for content in user_content)
+    if SHELL[client] not in tools or not any(prompt.strip() in text for text in texts):
         raise ValueError('missing shell or task')
     if turn and not calibration:
         last = messages[-1]
@@ -87,7 +88,7 @@ def reply(client, path, body, turn, marker, calibration=None):
     return response_events(response) if codex else chat_reply(response, body['stream'])
 
 
-def trial(client, root, calibration=None):
+def trial(client, root, calibration=None, *, repository=None):
     marker = secrets.token_hex(8)
     token = secrets.token_hex(32)
     prompt = calibration.prompt if calibration else PROMPT
@@ -115,17 +116,25 @@ def trial(client, root, calibration=None):
     timeout = 240 if calibration else 40
     limit = 10 if calibration else 3
     try:
-        sp.run([*docker, '-d', '--name', agent, '--network=none', '--memory=1g', '--cpus=1',
-                '--read-only', '--tmpfs=/app:size=64m,exec', '--tmpfs=/tmp:size=256m,exec',
-                '--pids-limit=128', *mounts, '-w', '/app', IMAGE, 'sleep', str(timeout + 50)],
+        options = ['--memory=1g', '--cpus=1', '--read-only', '--tmpfs=/app:size=64m,exec',
+                   '--tmpfs=/tmp:size=256m,exec', '--pids-limit=128', IMAGE]
+        if repository:
+            options = repository.options
+        sp.run([*docker, '-d', '--name', agent, '--network=none', *mounts, '-w', '/app',
+                '--entrypoint', 'sleep', *options, str(timeout + 120)],
                check=True, stdout=sp.DEVNULL, timeout=15)
-        sp.run([*execute, 'sh', '-ec', 'mkdir /tmp/agent; git init -q; git config user.name Agent; '
+        if repository:
+            repository.prepare(execute)
+        else:
+            sp.run([*execute, 'git', 'init', '-q'], check=True, timeout=10)
+        sp.run([*execute, 'sh', '-ec', 'mkdir /tmp/agent; git config user.name Agent; '
                 'git config user.email a@example.invalid'], check=True, timeout=10)
-        files = calibration.files if calibration else {'input.txt': marker + ' second\n'}
-        for name, content in files.items():
-            sp.run([*execute, 'sh', '-ec', 'printf %s "$1" > "$2"', 'init', content, name],
-                   check=True, timeout=10)
-        sp.run([*execute, 'sh', '-ec', 'git add . && git commit -qm base'], check=True, timeout=10)
+        if not repository:
+            files = calibration.files if calibration else {'input.txt': marker + ' second\n'}
+            for name, content in files.items():
+                sp.run([*execute, 'sh', '-ec', 'printf %s "$1" > "$2"', 'init', content, name],
+                       check=True, timeout=10)
+            sp.run([*execute, 'sh', '-ec', 'git add . && git commit -qm base'], check=True, timeout=10)
         with sp.Popen([*docker, '-i', '--name', side, '--network=container:' + agent, IMAGE,
                        'python3', '-uc', bridge, MODEL], stdin=sp.PIPE, stdout=sp.PIPE,
                       stderr=sp.DEVNULL) as proc, selectors.DefaultSelector() as selector:
@@ -138,7 +147,10 @@ def trial(client, root, calibration=None):
                               stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as cli:
                     try:
                         for turn in range(limit):
-                            if not selector.select(30 if calibration else 12):
+                            remaining = timeout - (time.monotonic() - start)
+                            if not selector.select(max(0, remaining) if repository else (30 if calibration else 12)):
+                                if repository and calibration.usage and cli.wait(timeout=5) == 124:
+                                    break
                                 raise RuntimeError(f'{client}: no request on turn {turn + 1}')
                             raw = proc.stdout.readline()
                             if token.encode() in raw:
@@ -150,7 +162,8 @@ def trial(client, root, calibration=None):
                             proc.stdin.flush()
                             if calibration and calibration.finished:
                                 break
-                        capped = calibration is not None and not calibration.finished
+                        timed_out = repository is not None and time.monotonic() - start >= timeout
+                        capped = timed_out or (calibration is not None and not calibration.finished)
                         if capped:
                             proc.stdin.close()
                         if not capped and (cli.wait(timeout=10) or selector.select(0)):
@@ -165,6 +178,11 @@ def trial(client, root, calibration=None):
         peak = int(sp.check_output([*execute, 'cat', '/sys/fs/cgroup/memory.peak'], timeout=10))
         with (root / client).open('rb') as binary:
             sha = hashlib.file_digest(binary, 'sha256').hexdigest()
+        if repository:
+            status = 'timeout' if timed_out else 'request_limit' if capped else 'completed'
+            return dict(client=client, binary=sha, model=MODEL, scripted=False, requests=len(calibration.usage),
+                        status=status, wall_s=elapsed, peak_bytes=peak, usage=calibration.usage,
+                        **repository.capture(execute, status))
         if calibration:
             return dict(client=client, binary=sha, model=MODEL, scripted=False, requests=turn + 1,
                         status='request_limit' if capped else 'completed',

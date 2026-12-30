@@ -10,6 +10,7 @@ class CalibrationTests(unittest.TestCase):
     @patch('repo_calibration.build_opener')
     def test_codex_shell_history_and_usage_cross_the_plan_bridge(self, opener):
         run = Calibration('local-test-key')
+        run.prompt = 'Read loader.py.\nCommit the fix.\n'
         body = dict(model='glm-5.3', tools=[dict(type='function', name='exec_command')], input=[
             dict(type='message', role='user', content=[dict(type='input_text', text=run.prompt)]),
             dict(type='function_call', call_id='x', name='exec_command', arguments='{"cmd":"ls"}'),
