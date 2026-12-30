@@ -11,6 +11,24 @@ import feedback_mac as mac
 
 
 class MacPilotTests(unittest.TestCase):
+    def test_opencode_preflight_rejects_denied_read_before_scripted_edit(self):
+        with mac.Mediator(("127.0.0.1", 0), mac.Handler) as server:
+            server.opencode, server.model, server.task = True, "glm-5.3", "ports"
+            server.error, server.key, server.turn, server.usage = None, None, 0, []
+            prompt, files, expected = mac.EDIT_TASKS["ports"]
+            messages = [dict(role="user", content=prompt)]
+            request = dict(model=server.model, tools=mac.tools(expected), messages=messages)
+            server.reply(request)
+            messages.append(dict(role="tool", content=files["service.ini"]))
+            edit = server.reply(request)
+            self.assertIn(b"oldString", edit)
+            self.assertIn(b"newString", edit)
+            messages.append(dict(role="tool", content="Edited service.ini"))
+            server.reply(request)
+            messages.append(dict(role="tool", content="permission.rejected"))
+            with self.assertRaises(ValueError):
+                server.reply(request)
+
     def test_fx_maps_multiple_calls_and_preserves_their_results(self):
         calls = [
             dict(type="tool-call", toolCallId=i, toolName="read_file", input={"path": path})

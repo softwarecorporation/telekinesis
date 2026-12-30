@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import secrets
 import signal
+import socket
 import subprocess
 import tempfile
 import threading
@@ -136,6 +137,7 @@ def scripted(task, turn):
                     new_string="[public]\nport=8443",
                 ),
             ),
+            ("read", dict(path="client.env")),
             ("edit", dict(path="client.env", old_string="api:8080", new_string="api:8443")),
         ]
     elif task == "scope":
@@ -199,8 +201,21 @@ def fx_messages(request):
     return messages
 
 
+def edit_fields(calls, *, native):
+    names = {"old_string": "oldString", "new_string": "newString"}
+    if not native:
+        names = {value: key for key, value in names.items()}
+    for call in calls:
+        fn = call["function"]
+        if fn["name"] == "edit":
+            args = json.loads(fn["arguments"])
+            fn["arguments"] = json.dumps({names.get(k, k): v for k, v in args.items()})
+
+
 class Mediator(HTTPServer):
     fx = False
+    opencode = False
+    expected_read = None
     finished = False
     tool_count = 0
     redacted = False
@@ -218,17 +233,28 @@ class Mediator(HTTPServer):
             require(request["model"] == self.model)
             require(FIELDS.keys() <= {t["function"]["name"] for t in request["tools"]})
             messages = request["messages"]
+            if self.opencode:
+                for message in messages:
+                    if message["role"] == "assistant":
+                        edit_fields(message.get("tool_calls", []), native=False)
         require(
             isinstance(messages, list)
             and all(m["role"] in ("system", "user", "assistant", "tool") for m in messages)
         )
-        require(any(m.get("content") == EDIT_TASKS[self.task][0] for m in messages))
+        prompt, files, _ = EDIT_TASKS[self.task]
+        require(any(m["role"] == "user" and m.get("content") == prompt for m in messages))
+        if self.expected_read is not None:
+            require(messages[-1]["role"] == "tool")
+            require(all(line in messages[-1]["content"] for line in self.expected_read.splitlines()))
+            self.expected_read = None
         self.redacted |= any(
             m["role"] == "tool" and "[REDACTED:" in str(m.get("content")) for m in messages
         )
         if self.key:
             encoded = json.dumps(messages).replace(str(self.root), "/tmp/trial")
             require(self.token not in encoded and self.key not in encoded and "/Users/" not in encoded)
+            if self.opencode:
+                require(self.password not in encoded)
             messages = json.loads(encoded)
             calls, usage = coding_plan(self.model, messages, paths, self.key)
         else:
@@ -237,6 +263,10 @@ class Mediator(HTTPServer):
         if all(type(v) is int and v >= 0 for v in (incoming, outgoing)):
             self.usage.append((incoming, outgoing))
         safe = checked_calls(calls, paths, self.turn)
+        if self.opencode:
+            edit_fields(safe, native=True)
+            if not self.key and safe and safe[0]["function"]["name"] == "read":
+                self.expected_read = files[json.loads(safe[0]["function"]["arguments"])["path"]]
         self.tool_count += len(safe)
         self.finished = not safe
         if self.fx:
@@ -330,13 +360,13 @@ def sandbox(binary, root, port, *, fx=False):
     return ["/usr/bin/sandbox-exec", "-D", f"TK={binary}", "-D", f"ROOT={root}", "-p", profile, binary]
 
 
-def measured_run(cmd, work, env):
+def measured_run(cmd, work, env, stdin=subprocess.DEVNULL):
     # Wait on the CLI itself. A timed-out wrapper can otherwise orphan the client.
     def expired(*_):
         raise subprocess.TimeoutExpired(cmd, 120)
 
     with tempfile.TemporaryFile() as out, subprocess.Popen(
-        cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL
+        cmd, cwd=work, env=env, stdin=stdin, stdout=out, stderr=subprocess.DEVNULL
     ) as child:
         previous = signal.signal(signal.SIGALRM, expired)
         try:
@@ -352,6 +382,56 @@ def measured_run(cmd, work, env):
         out.seek(0)
         proc = subprocess.CompletedProcess(cmd, child.returncode, out.read())
         return proc, usage.ru_maxrss / 1024**2
+
+
+def opencode_run(cmd, work, env, server, prompt):
+    for part in ("CONFIG", "DATA", "CACHE", "STATE"):
+        env[f"XDG_{part}_HOME"] = str(Path(env["HOME"]) / part)
+    for flag in ("AUTOUPDATE", "MODELS_FETCH", "PROJECT_CONFIG", "FILEWATCHER", "FFF"):
+        env["OPENCODE_DISABLE_" + flag] = "1"
+    env["OPENCODE_PASSWORD"] = secrets.token_hex(32)
+    server.password = env["OPENCODE_PASSWORD"]
+    provider = dict(
+        npm="@ai-sdk/openai-compatible", name="Mock",
+        options=dict(baseURL=f"http://127.0.0.1:{server.server_port}/v1", apiKey=server.token),
+        models={server.model: dict(name=server.model)},
+    )
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
+        dict(autoupdate=False, enabled_providers=["mock"], provider=dict(mock=provider))
+    )
+    # Standalone picks an unknown port. Pin both ends to one private loopback listener.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    cmd[-2] += f'''(allow file-read* (subpath "/usr/share/icu"))(allow process-fork)
+        (allow network-inbound network-bind (local ip "localhost:{port}"))
+        (allow network-outbound (remote ip "localhost:{port}"))'''
+    with subprocess.Popen(
+        [*cmd, "serve", "--hostname", "127.0.0.1", "--port", str(port)], cwd=work, env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ) as service:
+        try:
+            for _ in range(100):
+                if service.poll() is not None:
+                    raise ValueError("server exited")
+                with socket.socket() as probe:
+                    if probe.connect_ex(("127.0.0.1", port)) == 0:
+                        break
+                time.sleep(0.05)
+            else:
+                raise subprocess.TimeoutExpired(cmd, 5)
+            # Positional arguments containing spaces get wrapped in literal quotes.
+            with tempfile.TemporaryFile() as source:
+                source.write(prompt.encode())
+                source.seek(0)
+                args = ["run", "--auto", "--server", f"http://127.0.0.1:{port}", "--title", "test"]
+                return measured_run([*cmd, *args, "-m", "mock/" + server.model], work, env, source)
+        finally:
+            service.kill()
+            if service.returncode is None:
+                _, status, usage = os.wait4(service.pid, 0)
+                service.returncode = os.waitstatus_to_exitcode(status)
+                server.service_rss = usage.ru_maxrss / 1024**2
 
 
 def trial(binary, key, model, task, arm, *, client=None):
@@ -370,11 +450,14 @@ def trial(binary, key, model, task, arm, *, client=None):
         for name, content in files.items():
             (work / name).write_text(content)
         server.model, server.task, server.key, server.fx = model, task, key, fx
+        server.opencode = client == "opencode"
         server.token, server.turn, server.error, server.usage = secrets.token_hex(32), 0, None, []
         port = server.server_port
         base = f"http://127.0.0.1:{port}"
         env = dict(HOME=str(home), TMPDIR=str(root), PATH=os.defpath)
-        if fx:
+        if server.opencode:
+            args = []
+        elif fx:
             env.update(
                 FX_DISABLE_KEYCHAIN="1",
                 FX_AUTO_UPGRADE="0",
@@ -413,11 +496,13 @@ def trial(binary, key, model, task, arm, *, client=None):
         result = {"status": "exec_error"}
         rss = None
         try:
-            if client:
+            if server.opencode:
+                proc, rss = opencode_run(cmd, work, env, server, prompt)
+            elif client:
                 proc, rss = measured_run(cmd, work, env)
             else:
                 proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, input=b"", timeout=120)
-            if fx:
+            if fx or server.opencode:
                 if not proc.returncode and proc.stdout.strip() == b"Done." and server.turn and not server.error:
                     result["status"] = "ok"
             elif proc.stdout:
@@ -446,7 +531,10 @@ def trial(binary, key, model, task, arm, *, client=None):
             result["input_tokens"], result["output_tokens"] = map(sum, zip(*server.usage))
         row = grade(result, expected, arm)
         if client:
-            row["rss_mib"] = rss
+            if server.opencode:
+                row.update(rss_mib=None, cli_rss_mib=rss, service_rss_mib=getattr(server, "service_rss", None))
+            else:
+                row["rss_mib"] = rss
             row["redacted_tool_output"] = server.redacted
         if server.error:
             row["transport_error"] = server.error
@@ -462,11 +550,12 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--paired", action="store_true", help="candidate with feedback and metrics")
     mode.add_argument("--fx", type=Path, help="compare tk and FX on GLM-5.3")
-    parser.add_argument("--task", choices=EDIT_TASKS, help="run one matched edit with --fx")
+    mode.add_argument("--opencode", type=Path, help="compare tk and OpenCode on GLM-5.3")
+    parser.add_argument("--task", choices=EDIT_TASKS, help="run one matched edit")
     parser.add_argument("--repeats", type=int, default=2)
     args = parser.parse_args()
-    if args.task and not args.fx:
-        parser.error("--task requires --fx")
+    if args.task and not (args.fx or args.opencode):
+        parser.error("--task requires --fx or --opencode")
     binary = args.binary.resolve(strict=True)
     if platform.system() != "Darwin" or platform.machine() != "arm64" or args.repeats < 1:
         parser.error("requires Apple Silicon and a positive repeat count")
@@ -474,11 +563,12 @@ def main():
     if args.live and not key:
         parser.error("missing ZAI_CODING_PLAN_KEY")
     report = dict(live=args.live, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
-    if args.fx:
-        fx = args.fx.resolve(strict=True)
-        report["fx_sha256"] = hashlib.sha256(fx.read_bytes()).hexdigest()
+    if args.fx or args.opencode:
+        competitor = "fx" if args.fx else "opencode"
+        other = (args.fx or args.opencode).resolve(strict=True)
+        report[competitor + "_sha256"] = hashlib.sha256(other.read_bytes()).hexdigest()
         report["runs"] = []
-        clients = [("tk", binary), ("fx", fx)]
+        clients = [("tk", binary), (competitor, other)]
         model = MODELS[0]
         tasks = [args.task] if args.task else list(EDIT_TASKS)
         if key:
