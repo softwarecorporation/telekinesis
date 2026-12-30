@@ -1,15 +1,104 @@
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from repo_calibration import Calibration, NoRedirect
-from repo_preflight import reply
+from repo_generation import quartet
+from repo_preflight import OutputLimit, reply
 
 
 class CalibrationTests(unittest.TestCase):
+    @patch('repo_generation.grade', return_value=True)
+    @patch('repo_generation.Repository')
+    @patch('repo_generation.trial')
+    def test_grade_only_never_fills_missing_generations_or_needs_plan_access(self, trial, repo, grade):
+        def generate(client, clients, run, repository):
+            (runs / f'fixture.{client}/model.patch').write_bytes(b'edit')
+            if trial.call_count == 1:
+                repo.return_value.image = 'sha256:changed'
+            return dict(client=client, task='fixture', binary=sha256(client.encode()).hexdigest(),
+                        image='original', status='completed', patch_sha256=sha256(b'edit').hexdigest())
+
+        trial.side_effect = generate
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            task, clients, lib, runs = (root / name for name in ('fixture', 'clients', 'lib', 'runs'))
+            for folder in (task, clients, lib):
+                folder.mkdir()
+            (task / 'instruction.md').write_text('Edit')
+            for name in ('tk', 'fx', 'opencode', 'codex', 'codex-code-mode-host'):
+                (clients / name).write_text(name)
+            manifest = root / 'manifest.json'
+            manifest.write_text(json.dumps({'panels': [[{'task': 'fixture', 'hashes': {}}]]}))
+            args = task, clients, lib, runs, manifest
+            frozen = dict(MANIFEST_SHA=sha256(manifest.read_bytes()).hexdigest())
+            with patch.dict('sys.modules', holdout=type('Fixture', (), frozen)), patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(ValueError, 'all four'):
+                    quartet(*args, 'grade')
+                with patch.dict(os.environ, ZAI_CODING_PLAN_KEY='fixture'):
+                    repo.return_value.image = 'sha256:original'
+                    with self.assertRaisesRegex(ValueError, 'image changed'):
+                        quartet(*args, 'generate')
+                    with self.assertRaisesRegex(ValueError, 'image changed'):
+                        quartet(*args, 'generate')
+                    self.assertEqual(len(list(runs.glob('*/started'))), 1)
+                    repo.return_value.image = 'sha256:original'
+                    quartet(*args, 'generate')
+                self.assertEqual(len(list(runs.glob('*/generation.json'))), 4)
+                self.assertFalse(list(runs.glob('*/result.json')))
+                repo.return_value.image = 'sha256:changed'
+                with self.assertRaisesRegex(ValueError, 'image changed'):
+                    quartet(*args, 'grade')
+                repo.return_value.image = 'sha256:original'
+                quartet(*args, 'grade')
+                self.assertEqual(len(list(runs.glob('*/result.json'))), 4)
+                self.assertEqual(trial.call_count, 4)
+                self.assertEqual(grade.call_count, 4)
+
+    def test_changed_campaign_stops_before_starting_another_task(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clients = root / 'clients'
+            clients.mkdir()
+            for name in ('tk', 'fx', 'opencode', 'codex', 'codex-code-mode-host'):
+                (clients / name).write_text(name)
+            lib = root / 'lib'
+            lib.mkdir()
+            saved = root / 'runs/previous.codex'
+            saved.mkdir(parents=True)
+            (saved / 'started').touch()
+            with self.assertRaisesRegex(ValueError, 'interrupted'):
+                quartet(root / 'next', clients, lib, saved.parent, None)
+            (saved / 'generation.json').write_text(json.dumps(dict(
+                task='previous', client='codex', scripted=True, protocol='old', binary='old')))
+            with self.assertRaisesRegex(ValueError, 'incompatible'):
+                quartet(root / 'next', clients, lib, saved.parent, None)
+            self.assertEqual(list(saved.parent.iterdir()), [saved])
+
+    @patch('repo_calibration.time.monotonic', side_effect=[0, 1, 2, 5, 6, 8])
+    @patch('repo_calibration.build_opener')
+    def test_repeated_commands_have_local_ids_without_recording_contents(self, opener, clock):
+        run = Calibration('local-test-key')
+        response = opener.return_value.open.return_value.__enter__.return_value
+        for cmd in ('cat loader.py', 'cat layers.py', 'cat loader.py'):
+            fn = dict(name='shell', arguments=json.dumps(dict(command=cmd)))
+            response.read.return_value = json.dumps(dict(
+                model='glm-5.3', usage=dict(prompt_tokens=123, completion_tokens=17),
+                choices=[dict(finish_reason='tool_calls', message=dict(tool_calls=[dict(function=fn)]))])).encode()
+            self.assertEqual(run.next_command('tk', {'messages': []}), cmd)
+        self.assertEqual(run.turns, [dict(plan_s=s, finish='tool_calls', command_id=i)
+                                     for s, i in [(1, 1), (3, 2), (2, 1)]])
+
     @patch('repo_calibration.build_opener')
     def test_codex_shell_history_and_usage_cross_the_plan_bridge(self, opener):
         run = Calibration('local-test-key')
+        run.prompt = 'Read loader.py.\nCommit the fix.\n'
         body = dict(model='glm-5.3', tools=[dict(type='function', name='exec_command')], input=[
             dict(type='message', role='user', content=[dict(type='input_text', text=run.prompt)]),
             dict(type='function_call', call_id='x', name='exec_command', arguments='{"cmd":"ls"}'),
@@ -34,6 +123,19 @@ class CalibrationTests(unittest.TestCase):
         completed = json.loads(stream.strip().splitlines()[-1].removeprefix(b'data: '))['response']
         self.assertEqual(completed['usage']['total_tokens'], 140)
         self.assertEqual(completed['output'][0]['content'][0]['text'], 'Finished.')
+
+    @patch('repo_calibration.build_opener')
+    def test_truncated_shell_call_counts_usage_without_running(self, opener):
+        run = Calibration('local-test-key')
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.read.return_value = json.dumps(dict(
+            model='glm-5.3', usage=dict(prompt_tokens=700, completion_tokens=2048),
+            choices=[dict(finish_reason='length', message=dict(tool_calls=[
+                dict(function=dict(name='shell', arguments='{"command":"git add'))]))])).encode()
+        with self.assertRaises(OutputLimit):
+            run.next_command('tk', {'messages': []})
+        self.assertEqual(run.usage, [[700, 2048]])
+        self.assertFalse(run.finished)
 
     @patch('repo_calibration.build_opener')
     def test_no_fallback_on_plan_failure(self, opener):

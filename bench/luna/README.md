@@ -378,3 +378,39 @@ DeepSWE cache trusts previously downloaded metadata and archives. Record image
 IDs and preserve caches for audit. Dry-run success proves only job construction;
 it does not prove binary compatibility, offline verifier readiness, available
 model access, grading correctness, or live budget sufficiency.
+
+### Coding Plan runs in DeepSWE images
+
+With the task image and `tk-luna-base` already cached, run the offline transport
+check in a disposable task. Supply separate directories for the four ARM64
+clients (including `codex-code-mode-host`) and the ARM64 runtime libraries.
+
+```sh
+python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB PROBES
+```
+
+For a scored task, install Pier and use a separate output directory. This requires
+the frozen selection from `holdout.py`, `ZAI_CODING_PLAN_KEY`, and verified
+empty and reference controls. Never use the probe directory for scores.
+
+```sh
+python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB RUNS --live-manifest manifest.json
+```
+
+One invocation rotates the starting client by task and allows up to ten GLM-5.3
+responses and 240 seconds per client. These are constrained shell-only runs.
+Wall time includes client startup and model calls, excluding container setup and
+verification. Memory is the whole agent container's cgroup peak, including setup
+and filesystem cache. Only committed changes count. Capped trials submit an empty
+patch. All four clients finish before any verifier starts. To defer verification,
+add `--phase generate`, then rerun with `--phase grade` and the same paths.
+Grading needs no plan key and refuses incomplete quartets or changed task images.
+Resume verifier failures with `--phase grade`. An interrupted generation
+leaves a `started` marker and requires investigation before any further inference.
+
+Live `generation.json` records `turns` in response order. `plan_s` includes the
+HTTP round trip and response decoding. Subtract its sum from `wall_s` to see
+time outside the provider calls, including startup, bridge work and tools.
+Equal `command_id` values identify identical requested commands within a trial
+without recording their text. A repeat alone does not imply unchanged output
+or even execution: a late command can be dropped at the deadline.
