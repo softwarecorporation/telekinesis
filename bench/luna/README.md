@@ -379,7 +379,10 @@ responses and 240 seconds per client. These are constrained shell-only runs.
 Wall time includes client startup and model calls, excluding container setup and
 verification. Memory is the whole agent container's cgroup peak, including setup
 and filesystem cache. Only committed changes count. Capped trials submit an empty
-patch. Resume verifier failures with the same command. An interrupted generation
+patch. All four clients finish before any verifier starts. To defer verification,
+add `--phase generate`, then rerun with `--phase grade` and the same paths.
+Grading needs no plan key and refuses incomplete quartets or changed task images.
+Resume verifier failures with `--phase grade`. An interrupted generation
 leaves a `started` marker and requires investigation before any further inference.
 
 Live `generation.json` records `turns` in response order. `plan_s` includes the

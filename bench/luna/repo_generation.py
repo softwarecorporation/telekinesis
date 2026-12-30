@@ -70,7 +70,9 @@ class Repository:
                     prompt=digest(self.task / 'instruction.md'), patch_sha256=digest(patch))
 
 
-def quartet(task, clients, lib, runs, manifest):
+def quartet(task, clients, lib, runs, manifest, phase='both'):
+    if manifest is None and phase != 'both':
+        raise ValueError('split phases require the frozen manifest')
     key = None
     offset = 0
     if manifest is not None:
@@ -85,9 +87,10 @@ def quartet(task, clients, lib, runs, manifest):
         (offset, entry), = matches
         if any(digest(task / name) != sha for name, sha in entry['hashes'].items()):
             raise ValueError('changed task inputs')
-        key = os.environ['ZAI_CODING_PLAN_KEY']
-        if not key:
-            raise ValueError('missing Coding Plan key')
+        if phase != 'grade':
+            key = os.environ['ZAI_CODING_PLAN_KEY']
+            if not key:
+                raise ValueError('missing Coding Plan key')
     protocol = sha256()
     for name in ('repo_generation.py', 'repo_preflight.py', 'repo_calibration.py', 'clients.py',
                  'bridge.py', 'meter.py'):
@@ -127,10 +130,11 @@ def quartet(task, clients, lib, runs, manifest):
             raise ValueError(f'interrupted generation: {folder}')
 
     offset %= len(order)
-    for client in order[offset:] + order[:offset]:
-        folder = runs / f'{task.name}.{client}'
+    folders = {client: runs / f'{task.name}.{client}' for client in order[offset:] + order[:offset]}
+    if phase == 'grade' and not all(folder in saved for folder in folders.values()):
+        raise ValueError('grading requires all four saved generations')
+    for client, folder in folders.items():
         folder.mkdir(parents=True, exist_ok=True)
-        result = folder / 'result.json'
         generation = folder / 'generation.json'
         if folder in saved:
             row = saved[folder]
@@ -148,17 +152,30 @@ def quartet(task, clients, lib, runs, manifest):
             validate(folder, row)
             with generation.open('x') as out:
                 json.dump(row, out)
+            saved[folder] = row
         patch = folder / 'model.patch'
-        if not key:
+        if scripted:
             lines = patch.read_bytes().splitlines()
             if (row['status'] != 'completed' or len(lines) != 7 or lines[0] != b'diff --git a/.probe b/.probe'
                     or lines[-2:] != [b'@@ -0,0 +1 @@', b'+ready']):
                 raise ValueError('offline probe did not commit the expected edit')
-        elif not result.exists():
+        if scripted or phase == 'generate':
+            print(json.dumps(row), flush=True)
+
+    if scripted or phase == 'generate':
+        return
+    # Keep verifier CPU, cache and disk activity out of the timed quartet.
+    for folder in folders.values():
+        row = saved[folder]
+        result = folder / 'result.json'
+        if not result.exists():
+            patch = folder / 'model.patch'
+            if Repository(task, lib, folder).image.removeprefix('sha256:') != row['image']:
+                raise ValueError('task image changed before grading')
             row['passed'] = grade(task, patch, folder, 'deep') and row['status'] == 'completed'
             with result.open('x') as out:
                 json.dump(row, out)
-        print(result.read_text() if result.exists() else json.dumps(row), flush=True)
+        print(result.read_text(), flush=True)
 
 
 if __name__ == '__main__':
@@ -166,6 +183,7 @@ if __name__ == '__main__':
     for name in ('task', 'clients', 'lib', 'runs'):
         parser.add_argument(name, type=Path)
     parser.add_argument('--live-manifest', type=Path, help='use up to 40 Coding Plan requests')
+    parser.add_argument('--phase', choices=('generate', 'grade', 'both'), default='both')
     args = parser.parse_args()
     quartet(args.task.resolve(strict=True), args.clients.resolve(strict=True), args.lib.resolve(strict=True),
-            args.runs.resolve(), args.live_manifest)
+            args.runs.resolve(), args.live_manifest, args.phase)

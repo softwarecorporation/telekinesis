@@ -1,4 +1,8 @@
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,6 +14,44 @@ from repo_preflight import OutputLimit, reply
 
 
 class CalibrationTests(unittest.TestCase):
+    @patch('repo_generation.grade', return_value=True)
+    @patch('repo_generation.Repository')
+    @patch('repo_generation.trial')
+    def test_grade_only_never_fills_missing_generations_or_needs_plan_access(self, trial, repo, grade):
+        def generate(client, clients, run, repository):
+            (runs / f'fixture.{client}/model.patch').write_bytes(b'edit')
+            return dict(client=client, task='fixture', binary=sha256(client.encode()).hexdigest(),
+                        image='original', status='completed', patch_sha256=sha256(b'edit').hexdigest())
+
+        trial.side_effect = generate
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            task, clients, lib, runs = (root / name for name in ('fixture', 'clients', 'lib', 'runs'))
+            for folder in (task, clients, lib):
+                folder.mkdir()
+            (task / 'instruction.md').write_text('Edit')
+            for name in ('tk', 'fx', 'opencode', 'codex', 'codex-code-mode-host'):
+                (clients / name).write_text(name)
+            manifest = root / 'manifest.json'
+            manifest.write_text(json.dumps({'panels': [[{'task': 'fixture', 'hashes': {}}]]}))
+            args = task, clients, lib, runs, manifest
+            frozen = dict(MANIFEST_SHA=sha256(manifest.read_bytes()).hexdigest())
+            with patch.dict('sys.modules', holdout=type('Fixture', (), frozen)), patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(ValueError, 'all four'):
+                    quartet(*args, 'grade')
+                with patch.dict(os.environ, ZAI_CODING_PLAN_KEY='fixture'):
+                    quartet(*args, 'generate')
+                self.assertEqual(len(list(runs.glob('*/generation.json'))), 4)
+                self.assertFalse(list(runs.glob('*/result.json')))
+                repo.return_value.image = 'sha256:changed'
+                with self.assertRaisesRegex(ValueError, 'image changed'):
+                    quartet(*args, 'grade')
+                repo.return_value.image = 'sha256:original'
+                quartet(*args, 'grade')
+                self.assertEqual(len(list(runs.glob('*/result.json'))), 4)
+                self.assertEqual(trial.call_count, 4)
+                self.assertEqual(grade.call_count, 4)
+
     def test_changed_campaign_stops_before_starting_another_task(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
