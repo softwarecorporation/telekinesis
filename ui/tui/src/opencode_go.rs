@@ -251,6 +251,14 @@ fn handle_sse_block(
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if matches!(
+        event_type,
+        "response.completed" | "response.incomplete" | "response.failed"
+    ) {
+        if let Some(usage) = parse_token_usage(&event["response"]["usage"]) {
+            let _ = tx.send(Ok(StreamEvent::Usage(usage)));
+        }
+    }
     match event_type {
         "response.output_text.delta" | "response.reasoning_summary_text.delta" => {
             let delta = event
@@ -306,18 +314,9 @@ fn handle_sse_block(
                 call.arguments = event["arguments"].as_str().unwrap_or_default().to_string();
             }
         }
-        "response.completed" | "response.incomplete" => {
-            if let Some(usage) = event
-                .get("response")
-                .and_then(|response| response.get("usage"))
-                .and_then(parse_token_usage)
-            {
-                let _ = tx.send(Ok(StreamEvent::Usage(usage)));
-            }
-            if event_type == "response.incomplete" {
-                return Err(ProviderError::Stream(format!("{name} response incomplete")));
-            }
-            return Ok(true);
+        "response.completed" => return Ok(true),
+        "response.incomplete" => {
+            return Err(ProviderError::Stream(format!("{name} response incomplete")));
         }
         "error" | "response.failed" => {
             return Err(ProviderError::Api(format!(
@@ -478,7 +477,13 @@ mod tests {
     #[tokio::test]
     async fn unfinished_responses_never_release_partial_calls_or_done() {
         let incomplete = "data: {\"type\":\"response.incomplete\",\"response\":{\"usage\":{\"input_tokens\":5}}}\n\n";
-        for (end, has_usage) in [("", false), ("data: [DONE]\n\n", false), (incomplete, true)] {
+        let failed = "data: {\"type\":\"response.failed\",\"response\":{\"usage\":{\"input_tokens\":5}}}\n\n";
+        for (end, has_usage) in [
+            ("", false),
+            ("data: [DONE]\n\n", false),
+            (incomplete, true),
+            (failed, true),
+        ] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let chunks = [
                 "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"name\":\"read\",\"arguments\":\"{\"}}\n\n",
