@@ -157,11 +157,20 @@ def trial(client, root, calibration=None, *, repository=None):
                             if repository and remaining <= 0:
                                 status = 'timeout'
                                 break
-                            if not selector.select(remaining if repository else (30 if calibration else 12)):
-                                if repository and calibration.usage and cli.wait(timeout=5) == 124:
+                            # The bridge stays alive after a client exits. Don't wait out the
+                            # entire repository budget for a request that cannot arrive.
+                            until = deadline if repository else time.monotonic() + (30 if calibration else 12)
+                            while not selector.select(min(0.25, max(0, until - time.monotonic()))):
+                                code = cli.poll()
+                                if repository and calibration.usage and (code == 124 or time.monotonic() >= deadline):
                                     status = 'timeout'
                                     break
-                                raise RuntimeError(f'{client}: no request on turn {turn + 1}')
+                                if code is not None:
+                                    raise RuntimeError(f'{client}: exited {code} before request {turn + 1}')
+                                if time.monotonic() >= until:
+                                    raise RuntimeError(f'{client}: no request on turn {turn + 1}')
+                            if status == 'timeout':
+                                break
                             raw = proc.stdout.readline()
                             if token.encode() in raw:
                                 raise ValueError('unexpected local token in request')
