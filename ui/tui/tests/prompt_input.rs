@@ -199,6 +199,26 @@ fn exec_closes_managed_processes_on_success_and_turn_limit() {
 }
 
 #[test]
+fn exec_stops_repeated_calls_before_the_turn_limit() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let replies = (0..8)
+        .map(|n| {
+            Some(json!({"tool_calls":[{
+                "index":0, "id":format!("call_{n}"), "type":"function",
+                "function":{"name":"ls", "arguments":"{}"}
+            }]}))
+        })
+        .collect();
+    let (output, requests) = fake_exec(home.path(), 8, replies);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(requests, 4);
+    assert!(result["error"].as_str().unwrap().contains("ls"), "{result}");
+    assert_eq!(result["usage"]["tool_calls"], 4);
+}
+
+#[test]
 fn exec_requires_a_final_answer_after_tools() {
     use serde_json::json;
     let tool = |text: &str| {

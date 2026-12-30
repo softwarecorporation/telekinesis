@@ -10,7 +10,7 @@ use rx4::ModelRegistry;
 
 use crate::harness::{apply_prewalk_exec_env, sync_prewalk_model};
 use crate::host::build_agent;
-use crate::host_events::{cli_line, EventExt};
+use crate::host_events::cli_line;
 use crate::models::exec_model_info;
 use crate::providers::setup_providers_matching;
 use crate::tools::discover_mcp_tools;
@@ -314,7 +314,12 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
         .then(|| Arc::new(AtomicUsize::new(0)));
     let starts = tool_calls.clone();
     let status = progress.clone();
+    let stop = Arc::new(std::sync::OnceLock::new());
+    let stop_event = stop.clone();
     agent.subscribe(move |event: &Rx4Event| {
+        if let Rx4Event::GuardrailStop { tool, reason } = event {
+            let _ = stop_event.set(crate::host::stop_message(tool, reason));
+        }
         if let (Some(count), Rx4Event::ToolExecutionStart(_)) = (&starts, event) {
             count.fetch_add(1, Ordering::Relaxed);
         }
@@ -334,7 +339,7 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
             }
             return;
         }
-        if let Some(surface) = event.host_surface() {
+        if let Some(surface) = crate::host::progress_surface(event) {
             eprintln!("· {}", cli_line(&surface));
             return;
         }
@@ -386,6 +391,9 @@ fn run(parsed: ExecArgs, progress: Option<Arc<crate::auto::Progress>>) -> anyhow
     // A one-shot host has no next turn to wait on a managed process. Error exits
     // skip destructors, so close the registry before handling either outcome.
     let mut failures = result.err().into_iter().collect::<Vec<_>>();
+    if let Some(reason) = stop.get() {
+        failures.push(reason.clone());
+    }
     if let Err(error) = agent.exec.shutdown() {
         failures.push(format!("exec process cleanup unconfirmed: {error}"));
     }
