@@ -149,7 +149,7 @@ async fn discover(provider: &str) -> Option<Roles> {
     };
     let listing = async {
         let models = if let Some(target) = target {
-            let (_, entries) = live_entries(target).await;
+            let (_, entries) = live_entries(target, None).await;
             live_infos_with_metadata(provider, entries, &HashMap::new())
         } else if provider == "openai-codex" {
             let account = rs_ai_oauth::codex::ChatGptCodexClient::new(token.clone())
