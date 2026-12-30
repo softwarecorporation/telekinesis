@@ -53,6 +53,43 @@ Native token totals use the mediator's provider reports, including for old
 binaries. Missing usage and USD remain null. Docker and native timings are
 not interchangeable.
 
+### Compare matched file edits with FX or OpenCode
+
+With Apple Silicon `tk` and FX 0.0.5 or OpenCode 2.0.25, run both clients on the same port,
+inventory and child-scope fixtures. The first command uses scripted calls
+to check transport and file operations. It does not measure model accuracy.
+
+```sh
+python3 -B bench/harbor/feedback_mac.py /path/to/tk --fx /path/to/fx --repeats 10
+python3 -B bench/harbor/feedback_mac.py /path/to/tk --opencode /path/to/opencode --repeats 1
+python3 -B bench/harbor/feedback_mac.py /path/to/tk --fx /path/to/fx --task scope --live --repeats 1
+```
+
+Live mode first checks both binaries offline. Each selected task costs at most
+16 GLM-5.3 Coding Plan requests per repeat (eight per client). The mediator
+maps FX gateway calls to the same read/edit/write schemas as tk. The user task
+is identical; each client supplies its own system instructions and tool output.
+FX can open ancestor directories of the temporary workspace to resolve edits,
+but cannot read sibling files. Both clients use fresh homes and workspaces.
+
+OpenCode runs a fresh password-protected loopback service per trial. The timer
+includes service startup and teardown. The sandbox permits only the mediator
+and service ports. `--auto` lets OpenCode read the synthetic `client.env`.
+The mediator only returns validated fixture calls, translating `old_string`
+and `new_string` to OpenCode's native edit fields. Offline preflight checks
+the read content because a scripted edit can succeed even after a denied read.
+`cli_rss_mib` and `service_rss_mib` are separate process peaks. `rss_mib` stays
+null for OpenCode: adding non-simultaneous peaks cannot establish total peak RSS.
+
+The runner alternates order across tasks and repeats. It checks exact fixture
+bytes, including unchanged files, without executing generated code. In `scope`,
+changing both iterator calls would break inspection and fails grading. A
+redaction marker in a tool result sets `redacted_tool_output`; no transcript is
+saved. `tool_calls` counts calls issued by the mediator, not successful edits.
+`rss_mib` is the child process peak from macOS `wait4`. Compare complete pairs
+only. A transport failure stops the batch and prints partial results. These
+small diagnostic cases do not count as held-out repository scores.
+
 ### Verify the candidate before comparing arms
 
 Both runners check each model offline before starting live pairs. The probe
