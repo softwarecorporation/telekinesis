@@ -2,6 +2,27 @@
 
 For the separate GPT-6.3 Astra runs with upstream DeepSWE and SWE-bench Pro V2 verifiers, see [the Astra protocol](ASTRA.md).
 
+### GLM-5.3 held-out repository panels
+
+Use Python 3.11+ with the [pinned hub index](https://huggingface.co/spaces/harness-hub/harness-leaderboard/raw/62314e1806886cf53a2277c5b976911b95e71eef/hlb/data/benchmarks.json)
+and [DeepSWE archive](https://codeload.github.com/datacurve-ai/deep-swe/tar.gz/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea).
+Neither command runs a model or downloads anything.
+
+```sh
+python3 -B bench/luna/holdout.py hub.json pool.tgz manifest.json
+python3 -B bench/luna/holdout_report.py manifest.json runs
+```
+
+The frozen selection excludes prior tasks and filtered prefixes, chooses one task
+per repository in seeded hash order, then deals each language across three panels.
+Keep each campaign separate. Each `runs/<task>.<client>/` must contain `result.json`,
+`model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
+Use the same protocol throughout, one binary per client and one image per task.
+Timeouts and request caps count as failures. Missing trials leave a panel incomplete.
+Only tasks passed by all four clients contribute to time and memory medians.
+Each of the three panels must independently lead the best competitor by at least
+one pass in 20 and use at most 80% of each competitor's median time and peak memory.
+
 From the repository root, run `python3 -B bench/luna/report.py` to recompute
 the tables from the public measurements without a key, Docker or API calls.
 The instructions below cover a new evaluation.
