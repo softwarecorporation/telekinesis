@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import secrets
+import signal
 import subprocess
 import tempfile
 import threading
@@ -22,6 +23,38 @@ MODELS = ("glm-5.3", "glm-5.3-flash")
 ENDPOINT = "https://api.z.ai/api/coding/paas/v4/chat/completions"
 FIELDS = {"read": ("path",), "edit": ("path", "old_string", "new_string"), "write": ("path", "content")}
 LIMIT = 8
+
+# Keep the original feedback experiment frozen. The matched pilot adds a
+# small repository where the caller determines which initialization is eager.
+SCOPE = (
+    "def warm(scope):\n"
+    "    for key in scope.visible_keys():\n"
+    "        scope.resolve(key)\n\n"
+    "def inspect(scope):\n"
+    "    return list(scope.visible_keys())\n"
+)
+REGISTRY = (
+    "class Scope:\n"
+    "    def visible_keys(self):\n"
+    "        return self.parent.keys() | self.local.keys()\n\n"
+    "    def owned_keys(self):\n"
+    "        return self.local.keys()\n\n"
+    "    def resolve(self, key):\n"
+    "        if key in self.local:\n"
+    "            return self.local[key](self)\n"
+    "        return self.parent[key](self)\n"
+)
+EDIT_TASKS = {
+    **TASKS,
+    "scope": (
+        "Warming a child before its parent starts unrelated parent services. In startup.py, "
+        "replace only the iterator method name in warm with the correct existing Scope method "
+        "from registry.py. Inherited dependencies must still resolve and inspect must still "
+        "list inherited services. Preserve all other bytes.",
+        {"startup.py": SCOPE, "registry.py": REGISTRY},
+        {"startup.py": SCOPE.replace("visible_keys", "owned_keys", 1), "registry.py": REGISTRY},
+    ),
+}
 
 
 def require(condition):
@@ -105,6 +138,19 @@ def scripted(task, turn):
             ),
             ("edit", dict(path="client.env", old_string="api:8080", new_string="api:8443")),
         ]
+    elif task == "scope":
+        steps = [
+            ("read", dict(path="registry.py")),
+            ("read", dict(path="startup.py")),
+            (
+                "edit",
+                dict(
+                    path="startup.py",
+                    old_string="in scope.visible_keys():",
+                    new_string="in scope.owned_keys():",
+                ),
+            ),
+        ]
     else:
         steps = [
             ("read", dict(path="changes.csv")),
@@ -116,21 +162,70 @@ def scripted(task, turn):
     return [dict(type="function", function=dict(name=name, arguments=json.dumps(args)))], {}
 
 
+def fx_messages(request):
+    """Translate FX gateway turns to the same bounded tools the model sees for tk."""
+    names = {name + "_file": name for name in FIELDS}
+    require(names.keys() <= {t["name"] for t in request["tools"]})
+    messages = []
+    for message in request["prompt"]:
+        role, content = message["role"], message["content"]
+        if role == "system":
+            require(isinstance(content, str))
+            for native, common in names.items():
+                content = content.replace(native, common)
+            messages.append(dict(role=role, content=content))
+        elif role == "user":
+            require(len(content) == 1 and content[0]["type"] == "text")
+            messages.append(dict(role=role, content=content[0]["text"]))
+        elif role == "assistant":
+            calls = []
+            for part in content:
+                require(part["type"] == "tool-call")
+                fn = dict(name=names[part["toolName"]], arguments=json.dumps(part["input"]))
+                calls.append(dict(type="function", id=part["toolCallId"], function=fn))
+            messages.append(dict(role=role, content=None, tool_calls=calls))
+        else:
+            require(role == "tool")
+            for part in content:
+                require(
+                    part["type"] == "tool-result"
+                    and part["output"]["type"] in ("text", "error-text")
+                )
+                messages.append(
+                    dict(
+                        role=role, tool_call_id=part["toolCallId"], content=part["output"]["value"]
+                    )
+                )
+    return messages
+
+
 class Mediator(HTTPServer):
+    fx = False
+    finished = False
+    tool_count = 0
+    redacted = False
+
     def handle_error(self, *args):
         self.error = "transport"
 
     def reply(self, request):
-        require(not self.error and self.turn < LIMIT and request["model"] == self.model)
+        require(not self.error and not self.finished and self.turn < LIMIT)
         self.turn += 1
-        paths = TASKS[self.task][2].keys()
-        require(FIELDS.keys() <= {t["function"]["name"] for t in request["tools"]})
-        messages = request["messages"]
+        paths = EDIT_TASKS[self.task][2].keys()
+        if self.fx:
+            messages = fx_messages(request)
+        else:
+            require(request["model"] == self.model)
+            require(FIELDS.keys() <= {t["function"]["name"] for t in request["tools"]})
+            messages = request["messages"]
         require(
             isinstance(messages, list)
             and all(m["role"] in ("system", "user", "assistant", "tool") for m in messages)
         )
-        require(any(m.get("content") == TASKS[self.task][0] for m in messages))
+        require(any(m.get("content") == EDIT_TASKS[self.task][0] for m in messages))
+        self.redacted |= any(
+            m["role"] == "tool" and "[REDACTED:" in str(m.get("content")) for m in messages
+        )
         if self.key:
             encoded = json.dumps(messages).replace(str(self.root), "/tmp/trial")
             require(self.token not in encoded and self.key not in encoded and "/Users/" not in encoded)
@@ -142,6 +237,32 @@ class Mediator(HTTPServer):
         if all(type(v) is int and v >= 0 for v in (incoming, outgoing)):
             self.usage.append((incoming, outgoing))
         safe = checked_calls(calls, paths, self.turn)
+        self.tool_count += len(safe)
+        self.finished = not safe
+        if self.fx:
+            events = [
+                dict(
+                    type="tool-call",
+                    toolCallId=c["id"],
+                    toolName=c["function"]["name"] + "_file",
+                    input=c["function"]["arguments"],
+                )
+                for c in safe
+            ]
+            if not safe:
+                events.append(dict(type="text-delta", id="0", delta="Done."))
+            events.append(
+                dict(
+                    type="finish",
+                    finishReason=dict(
+                        unified="tool-calls" if safe else "stop",
+                        raw="tool_calls" if safe else "stop",
+                    ),
+                )
+            )
+            return (
+                "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+            ).encode()
         delta = dict(tool_calls=safe) if safe else dict(content="Done.")
         chunks = [dict(choices=[dict(index=0, delta=delta)])]
         if len(self.usage) == self.turn:
@@ -171,7 +292,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if (
-            self.path != "/v1/chat/completions"
+            self.path != ("/v1/chat" if self.server.fx else "/v1/chat/completions")
+            or (self.server.fx and self.headers.get("ai-language-model-id") != "openai/" + self.server.model)
             or self.headers.get("Authorization") != "Bearer " + self.server.token
         ):
             self.send_error(403)
@@ -194,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
-def sandbox(binary, root, port):
+def sandbox(binary, root, port, *, fx=False):
     profile = f"""(version 1)(deny default)(import "dyld-support.sb")
       (allow process-exec file-map-executable file-read* (literal (param "TK")))
       (allow file-read-metadata file-test-existence (path-ancestors (param "ROOT")))
@@ -202,52 +324,103 @@ def sandbox(binary, root, port):
       (allow file-read* (literal "/dev/urandom") (literal "/dev/random"))
       (allow sysctl-read)
       (deny network*)(allow network-outbound (remote ip "localhost:{port}"))"""
+    # FX opens ancestor directories to resolve mutations. Never grant access to their children.
+    if fx:
+        profile += '(allow file-read-data (path-ancestors (param "ROOT")))'
     return ["/usr/bin/sandbox-exec", "-D", f"TK={binary}", "-D", f"ROOT={root}", "-p", profile, binary]
 
 
-def trial(binary, key, model, task, arm):
-    prompt, files, expected = TASKS[task]
-    with tempfile.TemporaryDirectory() as tmp, Mediator(("127.0.0.1", 0), Handler) as server:
+def measured_run(cmd, work, env):
+    # Wait on the CLI itself. A timed-out wrapper can otherwise orphan the client.
+    def expired(*_):
+        raise subprocess.TimeoutExpired(cmd, 120)
+
+    with tempfile.TemporaryFile() as out, subprocess.Popen(
+        cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL
+    ) as child:
+        previous = signal.signal(signal.SIGALRM, expired)
+        try:
+            signal.alarm(120)
+            _, status, usage = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            raise
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        out.seek(0)
+        proc = subprocess.CompletedProcess(cmd, child.returncode, out.read())
+        return proc, usage.ru_maxrss / 1024**2
+
+
+def trial(binary, key, model, task, arm, *, client=None):
+    fx = client == "fx"
+    prompt, files, expected = EDIT_TASKS[task]
+    with tempfile.TemporaryDirectory(dir="/private/tmp" if client else None) as tmp, Mediator(
+        ("127.0.0.1", 0), Handler
+    ) as server:
         root = server.root = Path(tmp).resolve()
         home, work = root / "home", root / "work"
         (home / ".telekinesis").mkdir(parents=True)
-        (home / ".telekinesis/prefs.json").write_text('{"plugins":{"model_mode":{"enabled":false}}}')
+        (home / ".telekinesis/prefs.json").write_text(
+            '{"plugins":{"model_mode":{"enabled":false}}}'
+        )
         work.mkdir()
         for name, content in files.items():
             (work / name).write_text(content)
-        server.model, server.task, server.key = model, task, key
+        server.model, server.task, server.key, server.fx = model, task, key, fx
         server.token, server.turn, server.error, server.usage = secrets.token_hex(32), 0, None, []
         port = server.server_port
-        env = dict(
-            HOME=str(home),
-            TMPDIR=str(root),
-            PATH=os.defpath,
-            OPENAI_BASE_URL=f"http://127.0.0.1:{port}/v1",
-            OPENAI_API_KEY=server.token,
-            TK_MAX_TURNS=str(LIMIT),
-            TK_MAX_DURATION_SECS="115",
-        )
+        base = f"http://127.0.0.1:{port}"
+        env = dict(HOME=str(home), TMPDIR=str(root), PATH=os.defpath)
+        if fx:
+            env.update(
+                FX_DISABLE_KEYCHAIN="1",
+                FX_AUTO_UPGRADE="0",
+                AI_GATEWAY_API_KEY=server.token,
+                FX_GATEWAY_BASE_URL=base,
+                FX_GATEWAY_CHAT_URL=base + "/v1/chat",
+                FX_E2E_GATEWAY_MODELS_URL=base + "/v1/models",
+                FX_E2E_GATEWAY_CREDITS_URL=base + "/credits",
+                FX_MODEL="openai/" + model,
+            )
+            args = ["ask", "--no-save", prompt]
+        else:
+            env.update(
+                OPENAI_BASE_URL=base + "/v1",
+                OPENAI_API_KEY=server.token,
+                TK_MAX_TURNS=str(LIMIT),
+                TK_MAX_DURATION_SECS="115",
+            )
+            args = [
+                "exec",
+                "--provider",
+                "openai",
+                "--model",
+                model,
+                "--effort",
+                "low",
+                "--json",
+                prompt,
+            ]
         if arm is not None:
             env.update(TK_FEEDBACK=str(arm), TK_EXEC_METRICS="1")
-        cmd = [
-            *sandbox(binary, root, port),
-            "exec",
-            "--provider",
-            "openai",
-            "--model",
-            model,
-            "--effort",
-            "low",
-            "--json",
-            prompt,
-        ]
+        cmd = [*sandbox(binary, root, port, fx=fx), *args]
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         start = time.monotonic()
         result = {"status": "exec_error"}
+        rss = None
         try:
-            proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, input=b"", timeout=120)
-            if proc.stdout:
+            if client:
+                proc, rss = measured_run(cmd, work, env)
+            else:
+                proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, input=b"", timeout=120)
+            if fx:
+                if not proc.returncode and proc.stdout.strip() == b"Done." and server.turn and not server.error:
+                    result["status"] = "ok"
+            elif proc.stdout:
                 reply = json.loads(proc.stdout)
                 if not proc.returncode and reply["ok"] is True and server.turn and not server.error:
                     result["status"] = "ok"
@@ -265,9 +438,16 @@ def trial(binary, key, model, task, arm):
             reported_usage=len(server.usage) if server.turn and key else None,
             hashes={p: digest(work / p) for p in expected},
         )
+        if client:
+            result["tool_calls"] = server.tool_count
+            if not server.finished and result["status"] == "ok":
+                result["status"] = "exec_error"
         if server.turn and len(server.usage) == server.turn:
             result["input_tokens"], result["output_tokens"] = map(sum, zip(*server.usage))
         row = grade(result, expected, arm)
+        if client:
+            row["rss_mib"] = rss
+            row["redacted_tool_output"] = server.redacted
         if server.error:
             row["transport_error"] = server.error
         if arm is None:
@@ -279,9 +459,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--live", action="store_true", help="use Z.AI Coding Plan quota")
-    parser.add_argument("--paired", action="store_true", help="candidate with feedback and metrics")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--paired", action="store_true", help="candidate with feedback and metrics")
+    mode.add_argument("--fx", type=Path, help="compare tk and FX on GLM-5.3")
+    parser.add_argument("--task", choices=EDIT_TASKS, help="run one matched edit with --fx")
     parser.add_argument("--repeats", type=int, default=2)
     args = parser.parse_args()
+    if args.task and not args.fx:
+        parser.error("--task requires --fx")
     binary = args.binary.resolve(strict=True)
     if platform.system() != "Darwin" or platform.machine() != "arm64" or args.repeats < 1:
         parser.error("requires Apple Silicon and a positive repeat count")
@@ -289,7 +474,29 @@ def main():
     if args.live and not key:
         parser.error("missing ZAI_CODING_PLAN_KEY")
     report = dict(live=args.live, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
-    if args.paired:
+    if args.fx:
+        fx = args.fx.resolve(strict=True)
+        report["fx_sha256"] = hashlib.sha256(fx.read_bytes()).hexdigest()
+        report["runs"] = []
+        clients = [("tk", binary), ("fx", fx)]
+        model = MODELS[0]
+        tasks = [args.task] if args.task else list(EDIT_TASKS)
+        if key:
+            for name, path in clients:
+                for task in tasks:
+                    if not trial(path, None, model, task, None, client=name)["success"]:
+                        parser.error(f"{name} failed offline preflight on {task}")
+        for repeat in range(args.repeats):
+            for index, task in enumerate(tasks):
+                for name, path in (clients if (repeat + index) % 2 == 0 else clients[::-1]):
+                    row = trial(path, key, model, task, None, client=name)
+                    report["runs"].append(
+                        dict(client=name, model=model, task=task, repeat=repeat, **row)
+                    )
+                    if row["status"] not in ("ok", "wrong_files"):
+                        print(json.dumps(report, indent=2))
+                        raise SystemExit(1)
+    elif args.paired:
 
         def check(model, arm):
             return probe(model, arm, lambda root, port: sandbox(binary, root, port))

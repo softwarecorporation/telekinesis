@@ -11,6 +11,40 @@ import feedback_mac as mac
 
 
 class MacPilotTests(unittest.TestCase):
+    def test_fx_maps_multiple_calls_and_preserves_their_results(self):
+        calls = [
+            dict(type="tool-call", toolCallId=i, toolName="read_file", input={"path": path})
+            for i, path in [("a", "service.ini"), ("b", "client.env")]
+        ]
+        results = [
+            dict(type="tool-result", toolCallId=i, output=dict(type="text", value=value))
+            for i, value in [("b", "PUBLIC=read_file"), ("a", "port=8080")]
+        ]
+        request = dict(
+            tools=[dict(name=n) for n in ("read_file", "edit_file", "write_file")],
+            prompt=[dict(role="assistant", content=calls), dict(role="tool", content=results)],
+        )
+        assistant, second, first = mac.fx_messages(request)
+        call = assistant["tool_calls"][1]
+        self.assertEqual(call["function"]["name"], "read")
+        self.assertEqual(json.loads(call["function"]["arguments"]), {"path": "client.env"})
+        self.assertEqual(
+            second, dict(role="tool", tool_call_id=call["id"], content="PUBLIC=read_file")
+        )
+        self.assertEqual(first["tool_call_id"], "a")
+
+    @unittest.skipUnless(platform.system() == "Darwin", "macOS seatbelt")
+    def test_fx_ancestor_access_does_not_allow_sibling_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "trial"
+            root.mkdir()
+            sibling = root.parent / "unrelated"
+            sibling.write_text("private")
+            cmd = mac.sandbox("/bin/cat", root, 12345, fx=True)
+            result = subprocess.run([*cmd, sibling], env={}, capture_output=True, timeout=5)
+            self.assertIn(b"Operation not permitted", result.stderr)
+            self.assertEqual(result.stdout, b"")
+
     def test_tools_are_rebuilt_and_bounded_to_fixture(self):
         paths = mac.TASKS["inventory"][2].keys()
         self.assertEqual({t["function"]["name"] for t in mac.tools(paths)}, {"read", "edit", "write"})
