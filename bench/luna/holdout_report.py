@@ -9,17 +9,31 @@ import re
 from statistics import median
 
 from holdout import MANIFEST_SHA
-from official_grade import verified_trial
+from official_grade import required_tests, verified_trial
 
 CLIENTS = ('tk', 'codex', 'opencode', 'fx')
 
 
+def missing_tests(run, trial):
+    rewards = trial['verifier_result']['rewards']
+    if rewards['reward'] or rewards.get('apply_failed'):
+        return 0
+    report, = (run / 'grade').glob('*/verifier/ctrf.json')
+    tests = json.loads(report.read_bytes())['results']['tests']
+    observed = {test['name'] for test in tests
+                if not (test.get('message') or '').startswith('missing from report')}
+    return len(required_tests(trial, 'deep') - observed)
+
+
 def verified_rows(root, panels):
     tasks = {entry['task']: entry for panel in panels for entry in panel}
-    builds, images = {}, {}
+    builds, images, checksums = {}, {}, {}
     protocol = None
     for result in sorted(root.glob('*/result.json')):
         row = json.loads(result.read_bytes())
+        reported = row.pop('passed')
+        if row != json.loads(result.with_name('generation.json').read_bytes()):
+            raise ValueError(f'changed generation: {result}')
         task, client = row['task'], row['client']
         if task not in tasks or client not in CLIENTS or result.parent.name != f'{task}.{client}':
             raise ValueError(f'unexpected trial: {result}')
@@ -44,12 +58,20 @@ def verified_rows(root, panels):
         job = result.with_name('accepted_job').read_text().strip()
         if not re.fullmatch('deep-[a-z0-9_]+', job) or sha256(patch).hexdigest() != row['patch_sha256']:
             raise ValueError(f'invalid replay: {result}')
-        trial = verified_trial(result.parent / job, 'deep', task, patch)
+        run = result.parent / job
+        trial = verified_trial(run, 'deep', task, patch)
+        checksum = trial['task_checksum']
+        if not checksum or checksums.setdefault(task, checksum) != checksum:
+            raise ValueError(f'inconsistent verifier: {task}')
         source = Path(trial['task_id']['path'])
         for name, digest in entry['hashes'].items():
             if sha256((source / name).read_bytes()).hexdigest() != digest:
                 raise ValueError(f'changed verifier inputs: {task}/{name}')
+        if count := missing_tests(run, trial):
+            raise ValueError(f'{task}.{client}: {count} required tests unobserved; review replay')
         row['passed'] = row['status'] == 'completed' and trial['verifier_result']['rewards']['reward'] == 1
+        if row['passed'] is not reported:
+            raise ValueError(f'grade mismatch: {result}')
         yield row
 
 
