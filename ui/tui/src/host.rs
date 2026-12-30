@@ -197,8 +197,10 @@ pub(crate) fn build_session(
     agent.set_feedback_enabled(feedback);
     agent.set_read_tracking_enabled(feedback);
     // rx4 nudges on the second identical call and halts after three repeats.
-    // Leave cumulative failure stops off: different commands can fail independently.
+    // rx4 counts failures by tool across successful calls and different arguments.
+    // Leave those cumulative warnings and stops off.
     agent.set_guardrails(rx4::guardrails::GuardrailConfig {
+        warnings_enabled: false,
         same_tool_failure_halt_after: 3,
         ..Default::default()
     });
@@ -307,6 +309,29 @@ mod tests {
         assert!(host_tool_allowed(Scope::Coding, "mcp__fs__read_file"));
         assert!(!host_tool_allowed(Scope::Plan, "mcp__fs__read_file"));
         assert!(!host_tool_allowed(Scope::Ask, "bash"));
+    }
+
+    #[test]
+    fn separate_read_failures_do_not_trigger_a_loop_warning() {
+        use rx4::guardrails::{GuardrailDecision, ToolGuardrails};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (agent, _) = build_session(
+            None,
+            "test-model",
+            "high",
+            dir.path().to_path_buf(),
+            ModelRegistry::new(),
+            &[],
+        );
+        let mut rails = ToolGuardrails::new(agent.guardrails.unwrap());
+        for (path, failed) in [("missing", true), ("present", false), ("other", true)] {
+            let args = serde_json::json!({"path": path}).to_string();
+            assert_eq!(
+                rails.observe("read", &args, failed),
+                GuardrailDecision::Proceed
+            );
+        }
     }
 
     #[test]
