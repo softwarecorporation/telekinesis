@@ -277,12 +277,9 @@ pub(crate) async fn exec_model_info(provider: &str, id: &str) -> ModelInfo {
     let lookup = async {
         use crate::providers::{oauth_provider, saved_token_async};
         if let Some(target) = live_models_targets(&[provider.to_string()]).pop() {
-            let (_, entries) = live_entries(target).await;
-            let entry = entries
-                .iter()
-                .find(|entry| entry["id"].as_str() == Some(id))?;
+            let (_, entries) = live_entries(target, Some(id)).await;
             let mut live = info.clone();
-            apply_live_metadata(&mut live, entry);
+            apply_live_metadata(&mut live, entries.first()?);
             return Some(live);
         }
         let login = match provider {
@@ -391,7 +388,10 @@ fn models_client() -> Option<reqwest::Client> {
 
 /// Fetch one provider's live `/models` listing. A provider that fails, times
 /// out, or answers in an unexpected shape contributes nothing.
-async fn live_entries(target: LiveModelsTarget) -> (String, Vec<serde_json::Value>) {
+async fn live_entries(
+    target: LiveModelsTarget,
+    selected: Option<&str>,
+) -> (String, Vec<serde_json::Value>) {
     let LiveModelsTarget {
         provider,
         url,
@@ -403,7 +403,7 @@ async fn live_entries(target: LiveModelsTarget) -> (String, Vec<serde_json::Valu
     };
     let entries = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        fetch_live_pages(&provider, &url, |page_url| {
+        fetch_live_pages(&provider, &url, selected, |page_url| {
             let request = match api {
                 provider_catalog::ProviderApi::Anthropic => client
                     .get(page_url)
@@ -433,7 +433,7 @@ async fn live_entries(target: LiveModelsTarget) -> (String, Vec<serde_json::Valu
 }
 
 pub(crate) async fn fetch_live_models(target: LiveModelsTarget) -> (String, Vec<ModelInfo>) {
-    let (provider, entries) = live_entries(target).await;
+    let (provider, entries) = live_entries(target, None).await;
     let known: Vec<_> = entries
         .iter()
         .filter_map(|entry| Some((provider.clone(), entry.get("id")?.as_str()?.to_string())))
@@ -548,6 +548,7 @@ fn apply_live_metadata(info: &mut ModelInfo, entry: &serde_json::Value) {
 async fn fetch_live_pages<F, Fut>(
     provider: &str,
     url: &str,
+    selected: Option<&str>,
     fetch: F,
 ) -> Option<Vec<serde_json::Value>>
 where
@@ -570,25 +571,31 @@ where
             .and_then(serde_json::Value::as_array)
             .or_else(|| value.as_array())?;
         for entry in entries {
-            let mut entry = entry.clone();
-            if provider == "google" {
+            let id = if provider == "google" {
                 let Some(name) = entry.get("name").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
-                let id = name.strip_prefix("models/").unwrap_or(name).to_string();
-                entry["id"] = serde_json::Value::String(id);
-            }
-            let Some(id) = entry
+                name.strip_prefix("models/").unwrap_or(name)
+            } else if let Some(id) = entry
                 .get("id")
                 .or_else(|| entry.get("name"))
                 .and_then(serde_json::Value::as_str)
-            else {
+            {
+                id
+            } else {
                 continue;
             };
-            let id = id.to_string();
-            entry["id"] = serde_json::Value::String(id.clone());
-            if !id.trim().is_empty() && ids.insert(id) {
-                infos.push(entry);
+            if id.trim().is_empty()
+                || selected.is_some_and(|wanted| wanted != id)
+                || !ids.insert(id.to_owned())
+            {
+                continue;
+            }
+            let mut entry = entry.clone();
+            entry["id"] = serde_json::Value::String(id.to_owned());
+            infos.push(entry);
+            if selected.is_some() {
+                return Some(infos);
             }
         }
         let link = value
@@ -1332,18 +1339,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anthropic_pages_follow_last_id_and_keep_all_models() {
-        let calls = std::sync::Mutex::new(Vec::new());
-        let entries = fetch_live_pages("anthropic", "https://fixture.invalid/v1/models", |url| {
-            calls.lock().unwrap().push(url.to_string());
-            let page = if url.query().is_none() {
-                serde_json::json!({"data":[{"id":"one"}], "has_more":true, "last_id":"one"})
-            } else {
-                assert_eq!(url.query(), Some("after_id=one"));
-                serde_json::json!({"data":[{"id":"two"},{"id":"one"}],"has_more":false})
+    async fn selected_model_keeps_metadata_without_fetching_unrelated_pages() {
+        let entries = fetch_live_pages("google", "https://fixture.invalid/models", Some("pro"), |url| {
+            let page = match url.query() {
+                None => serde_json::json!({"models":[{"name":"models/pro-preview"}],"nextPageToken":"two"}),
+                Some("pageToken=two") => serde_json::json!({"models":[{"name":"models/pro","inputTokenLimit":64000}],"nextPageToken":"three"}),
+                _ => panic!("unexpected request {url}"),
             };
             std::future::ready(Some(page))
-        })
+        }).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["id"], "pro");
+        assert_eq!(entries[0]["inputTokenLimit"], 64000);
+    }
+
+    #[tokio::test]
+    async fn anthropic_pages_follow_last_id_and_keep_all_models() {
+        let calls = std::sync::Mutex::new(Vec::new());
+        let entries = fetch_live_pages(
+            "anthropic",
+            "https://fixture.invalid/v1/models",
+            None,
+            |url| {
+                calls.lock().unwrap().push(url.to_string());
+                let page = if url.query().is_none() {
+                    serde_json::json!({"data":[{"id":"one"}], "has_more":true, "last_id":"one"})
+                } else {
+                    assert_eq!(url.query(), Some("after_id=one"));
+                    serde_json::json!({"data":[{"id":"two"},{"id":"one"}],"has_more":false})
+                };
+                std::future::ready(Some(page))
+            },
+        )
         .await
         .unwrap();
         assert_eq!(
@@ -1417,46 +1444,61 @@ reasoning = { supported = false, effort = [] }
 
     #[tokio::test]
     async fn openai_pages_handle_cursor_and_next_url_and_reject_partial_failure() {
-        let entries = fetch_live_pages("openai", "https://fixture.invalid/v1/models", |url| {
-            let page = match url.query() {
-                None => serde_json::json!({"data":[{"id":"one"}],"has_more":true,"last_id":"one"}),
-                Some("after=one") => serde_json::json!({"data":[{"id":"two"}],"next":"?after=two"}),
-                Some("after=two") => serde_json::json!({"data":[{"id":"three"}]}),
-                _ => panic!("unexpected request {url}"),
-            };
-            std::future::ready(Some(page))
-        })
-        .await
-        .unwrap();
-        assert_eq!(entries.len(), 3);
-        let partial = fetch_live_pages("anthropic", "https://fixture.invalid/v1/models", |url| {
-            std::future::ready(if url.query().is_some() {
-                None
-            } else {
-                Some(serde_json::json!({"data":[{"id":"one"}],"has_more":true,"last_id":"one"}))
+        let entries =
+            fetch_live_pages("openai", "https://fixture.invalid/v1/models", None, |url| {
+                let page = match url.query() {
+                    None => {
+                        serde_json::json!({"data":[{"id":"one"}],"has_more":true,"last_id":"one"})
+                    }
+                    Some("after=one") => {
+                        serde_json::json!({"data":[{"id":"two"}],"next":"?after=two"})
+                    }
+                    Some("after=two") => serde_json::json!({"data":[{"id":"three"}]}),
+                    _ => panic!("unexpected request {url}"),
+                };
+                std::future::ready(Some(page))
             })
-        })
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 3);
+        let partial = fetch_live_pages(
+            "anthropic",
+            "https://fixture.invalid/v1/models",
+            None,
+            |url| {
+                std::future::ready(if url.query().is_some() {
+                    None
+                } else {
+                    Some(serde_json::json!({"data":[{"id":"one"}],"has_more":true,"last_id":"one"}))
+                })
+            },
+        )
         .await;
         assert!(partial.is_none());
-        let foreign = fetch_live_pages("openai", "https://fixture.invalid/v1/models", |_| {
+        let foreign = fetch_live_pages("openai", "https://fixture.invalid/v1/models", None, |_| {
             std::future::ready(Some(
                 serde_json::json!({"data":[],"next":"https://other.invalid/v1/models"}),
             ))
         })
         .await;
         assert!(foreign.is_none());
-        let repeated = fetch_live_pages("anthropic", "https://fixture.invalid/v1/models", |_| {
-            std::future::ready(Some(
-                serde_json::json!({"data":[{"id":"one"}],"has_more":true,"last_id":"one"}),
-            ))
-        })
+        let repeated = fetch_live_pages(
+            "anthropic",
+            "https://fixture.invalid/v1/models",
+            None,
+            |_| {
+                std::future::ready(Some(
+                    serde_json::json!({"data":[{"id":"one"}],"has_more":true,"last_id":"one"}),
+                ))
+            },
+        )
         .await;
         assert!(repeated.is_none());
     }
 
     #[tokio::test]
     async fn google_native_listing_and_together_array_are_not_openai_envelopes() {
-        let entries = fetch_live_pages("google", "https://fixture.invalid/v1beta/models", |url| {
+        let entries = fetch_live_pages("google", "https://fixture.invalid/v1beta/models", None, |url| {
             std::future::ready(Some(if url.query().is_none() {
                 serde_json::json!({"models":[{"name":"models/gemini-new","inputTokenLimit":128000,"outputTokenLimit":8192}],"nextPageToken":"page-two"})
             } else {
@@ -1468,9 +1510,12 @@ reasoning = { supported = false, effort = [] }
         let infos = live_infos_with_metadata("google", entries, &HashMap::new());
         assert_eq!(infos[0].context_window, 128000);
         assert_eq!(infos[0].max_output_tokens, 8192);
-        let entries = fetch_live_pages("togetherai", "https://fixture.invalid/v1/models", |_| {
-            std::future::ready(Some(serde_json::json!([{"id":"lab/new"}])))
-        })
+        let entries = fetch_live_pages(
+            "togetherai",
+            "https://fixture.invalid/v1/models",
+            None,
+            |_| std::future::ready(Some(serde_json::json!([{"id":"lab/new"}]))),
+        )
         .await
         .unwrap();
         assert_eq!(entries[0]["id"], "lab/new");
@@ -1755,13 +1800,14 @@ tools = { supported = true }
     #[tokio::test]
     async fn live_listing_ignores_unexpected_payloads() {
         for value in [serde_json::json!({}), serde_json::json!({"data":"nope"})] {
-            assert!(
-                fetch_live_pages("zai-coding-plan", "https://fixture.invalid/models", |_| {
-                    std::future::ready(Some(value.clone()))
-                })
-                .await
-                .is_none()
-            );
+            assert!(fetch_live_pages(
+                "zai-coding-plan",
+                "https://fixture.invalid/models",
+                None,
+                |_| { std::future::ready(Some(value.clone())) }
+            )
+            .await
+            .is_none());
         }
     }
 

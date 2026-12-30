@@ -15,6 +15,29 @@ use crate::tools::{self, McpToolSpec};
 
 const MAX_HISTORY: usize = 100;
 
+pub(crate) fn progress_surface(
+    event: &rx4::agent::Event,
+) -> Option<crate::host_events::HostSurface> {
+    use rx4::agent::{Event, RecoveryKind};
+    // Only the nudge and final GuardrailStop need transcript rows.
+    match event {
+        Event::RetryReason { layer, .. } if layer == "tool" => None,
+        Event::Recovery {
+            action: RecoveryKind::Retry | RecoveryKind::Halt,
+            ..
+        } => None,
+        _ => crate::host_events::surface_from_event(event),
+    }
+}
+
+pub(crate) fn stop_message(tool: &str, reason: &str) -> String {
+    if reason.starts_with("stuck tool repeated") {
+        format!("Stopped: {tool} kept repeating the same call.")
+    } else {
+        format!("Stopped on {tool}: {reason}")
+    }
+}
+
 pub fn config_home() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".telekinesis"))
 }
@@ -173,6 +196,14 @@ pub(crate) fn build_session(
     let feedback = std::env::var_os("TK_FEEDBACK").as_deref() != Some(std::ffi::OsStr::new("0"));
     agent.set_feedback_enabled(feedback);
     agent.set_read_tracking_enabled(feedback);
+    // rx4 nudges on the second identical call and halts after three repeats.
+    // rx4 counts failures by tool across successful calls and different arguments.
+    // Leave those cumulative warnings and stops off.
+    agent.set_guardrails(rx4::guardrails::GuardrailConfig {
+        warnings_enabled: false,
+        same_tool_failure_halt_after: 3,
+        ..Default::default()
+    });
     agent.fold_tool_results = true;
     agent.set_progressive_mcp(cfg!(feature = "mcp"));
     subagent_manager.lock().set_tools(agent.tools.clone());
@@ -278,6 +309,29 @@ mod tests {
         assert!(host_tool_allowed(Scope::Coding, "mcp__fs__read_file"));
         assert!(!host_tool_allowed(Scope::Plan, "mcp__fs__read_file"));
         assert!(!host_tool_allowed(Scope::Ask, "bash"));
+    }
+
+    #[test]
+    fn separate_read_failures_do_not_trigger_a_loop_warning() {
+        use rx4::guardrails::{GuardrailDecision, ToolGuardrails};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (agent, _) = build_session(
+            None,
+            "test-model",
+            "high",
+            dir.path().to_path_buf(),
+            ModelRegistry::new(),
+            &[],
+        );
+        let mut rails = ToolGuardrails::new(agent.guardrails.unwrap());
+        for (path, failed) in [("missing", true), ("present", false), ("other", true)] {
+            let args = serde_json::json!({"path": path}).to_string();
+            assert_eq!(
+                rails.observe("read", &args, failed),
+                GuardrailDecision::Proceed
+            );
+        }
     }
 
     #[test]

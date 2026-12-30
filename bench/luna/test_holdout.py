@@ -1,0 +1,47 @@
+import unittest
+
+from holdout_report import CLIENTS, summarize
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self):
+        self.panel = [dict(task=str(i)) for i in range(20)]
+        self.rows = [dict(task=str(i), client=c, passed=i != 19 or c == 'tk',
+                          wall_s=8 if c == 'tk' else 10, peak_bytes=80 if c == 'tk' else 100)
+                     for i in range(20) for c in CLIENTS]
+
+    def report(self):
+        return summarize([self.panel], self.rows)[0]
+
+    def test_inclusive_boundaries_and_strongest_competitor(self):
+        self.assertTrue(self.report()['qualifies'])
+        for field, value in [('wall_s', 9.99), ('peak_bytes', 99)]:
+            rows = [row for row in self.rows if row['client'] == 'fx']
+            for row in rows:
+                row[field] = value
+            self.assertFalse(self.report()['qualifies'])
+            for row in rows:
+                row[field] = 10 if field == 'wall_s' else 100
+        self.rows[-2]['passed'] = True
+        self.assertFalse(self.report()['qualifies'])
+
+    def test_only_four_way_successes_contribute_to_medians(self):
+        for row in self.rows:
+            if row['client'] == 'tk' and int(row['task']) >= 10:
+                row['wall_s'] = 100
+        self.assertEqual(self.report()['medians']['wall_s']['tk'], 8)
+        for row in self.rows:
+            if row['client'] == 'codex':
+                row['passed'] = False
+        self.assertFalse(self.report()['qualifies'])
+
+    def test_missing_duplicate_and_invalid_trials(self):
+        self.rows.append(self.rows[0])
+        with self.assertRaises(ValueError):
+            self.report()
+        self.rows.pop()
+        self.rows.pop()
+        self.assertEqual(self.report(), dict(missing=1, qualifies=False))
+        self.rows[0]['wall_s'] = float('nan')
+        with self.assertRaises(ValueError):
+            self.report()
