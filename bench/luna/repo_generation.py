@@ -106,12 +106,19 @@ def quartet(task, clients, lib, runs, manifest, phase='both'):
     if len(set(binaries.values())) != len(order):
         raise ValueError('expected four distinct clients')
 
+    images = {}
+
+    def check_image(name, image):
+        if images.setdefault(name, image) != image:
+            raise ValueError(f'task image changed: {name}')
+
     def validate(folder, row):
         if (row['scripted'] is not scripted or row['protocol'] != protocol.hexdigest()
                 or row['client'] not in binaries or row['binary'] != binaries[row['client']]
                 or folder.name != f"{row['task']}.{row['client']}"
                 or row['patch_sha256'] != digest(folder / 'model.patch')):
             raise ValueError(f'incompatible saved generation: {folder}')
+        check_image(row['task'], row['image'])
 
     # Check the entire campaign before spending quota on the first missing client.
     saved = {}
@@ -140,6 +147,7 @@ def quartet(task, clients, lib, runs, manifest, phase='both'):
             row = saved[folder]
         else:
             repo = Repository(task, lib, folder)
+            check_image(task.name, repo.image.removeprefix('sha256:'))
             run = Calibration(key) if key else Probe()
             if key:
                 run.prompt = (task / 'instruction.md').read_text()
@@ -170,8 +178,7 @@ def quartet(task, clients, lib, runs, manifest, phase='both'):
         result = folder / 'result.json'
         if not result.exists():
             patch = folder / 'model.patch'
-            if Repository(task, lib, folder).image.removeprefix('sha256:') != row['image']:
-                raise ValueError('task image changed before grading')
+            check_image(task.name, Repository(task, lib, folder).image.removeprefix('sha256:'))
             row['passed'] = grade(task, patch, folder, 'deep') and row['status'] == 'completed'
             with result.open('x') as out:
                 json.dump(row, out)

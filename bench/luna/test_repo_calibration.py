@@ -20,6 +20,8 @@ class CalibrationTests(unittest.TestCase):
     def test_grade_only_never_fills_missing_generations_or_needs_plan_access(self, trial, repo, grade):
         def generate(client, clients, run, repository):
             (runs / f'fixture.{client}/model.patch').write_bytes(b'edit')
+            if trial.call_count == 1:
+                repo.return_value.image = 'sha256:changed'
             return dict(client=client, task='fixture', binary=sha256(client.encode()).hexdigest(),
                         image='original', status='completed', patch_sha256=sha256(b'edit').hexdigest())
 
@@ -40,6 +42,13 @@ class CalibrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'all four'):
                     quartet(*args, 'grade')
                 with patch.dict(os.environ, ZAI_CODING_PLAN_KEY='fixture'):
+                    repo.return_value.image = 'sha256:original'
+                    with self.assertRaisesRegex(ValueError, 'image changed'):
+                        quartet(*args, 'generate')
+                    with self.assertRaisesRegex(ValueError, 'image changed'):
+                        quartet(*args, 'generate')
+                    self.assertEqual(len(list(runs.glob('*/started'))), 1)
+                    repo.return_value.image = 'sha256:original'
                     quartet(*args, 'generate')
                 self.assertEqual(len(list(runs.glob('*/generation.json'))), 4)
                 self.assertFalse(list(runs.glob('*/result.json')))
