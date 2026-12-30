@@ -20,6 +20,10 @@ PROMPT = 'Read input.txt and save its first word in output.txt with a final newl
 SHELL = {'tk': 'bash', 'fx': 'shell', 'opencode': 'shell', 'codex': 'exec_command'}
 
 
+class OutputLimit(Exception):
+    """A plan response exhausted its token allowance before completing."""
+
+
 def response_events(response):
     item, = response['output']
     added = dict(item, status='in_progress')
@@ -143,31 +147,50 @@ def trial(client, root, calibration=None, *, repository=None):
                 if not selector.select(10) or proc.stdout.readline() != b'ready\n':
                     raise RuntimeError('bridge startup failed')
                 start = time.monotonic()
+                deadline = start + timeout
+                status = 'request_limit'
                 with sp.Popen(['docker', 'exec', *flags, agent, 'timeout', str(timeout), *argv],
                               stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as cli:
                     try:
                         for turn in range(limit):
-                            remaining = timeout - (time.monotonic() - start)
-                            if not selector.select(max(0, remaining) if repository else (30 if calibration else 12)):
+                            remaining = deadline - time.monotonic()
+                            if repository and remaining <= 0:
+                                status = 'timeout'
+                                break
+                            if not selector.select(remaining if repository else (30 if calibration else 12)):
                                 if repository and calibration.usage and cli.wait(timeout=5) == 124:
+                                    status = 'timeout'
                                     break
                                 raise RuntimeError(f'{client}: no request on turn {turn + 1}')
                             raw = proc.stdout.readline()
                             if token.encode() in raw:
                                 raise ValueError('unexpected local token in request')
                             path, body = json.loads(raw)
-                            mime, data = reply(client, path, body, turn, marker, calibration)
+                            if repository and time.monotonic() >= deadline:
+                                status = 'timeout'
+                                break
+                            try:
+                                mime, data = reply(client, path, body, turn, marker, calibration)
+                            except OutputLimit:
+                                status = 'output_limit'
+                                break
+                            if repository and time.monotonic() >= deadline:
+                                status = 'timeout'
+                                break
                             line = json.dumps([200, mime, base64.b64encode(data).decode()])
                             proc.stdin.write(line.encode() + b'\n')
                             proc.stdin.flush()
                             if calibration and calibration.finished:
+                                status = 'completed'
                                 break
-                        timed_out = repository is not None and time.monotonic() - start >= timeout
-                        capped = timed_out or (calibration is not None and not calibration.finished)
-                        if capped:
+                        if calibration and status != 'completed':
                             proc.stdin.close()
-                        if not capped and (cli.wait(timeout=10) or selector.select(0)):
-                            raise RuntimeError(f'{client}: unexpected exit or extra turn')
+                        else:
+                            code = cli.wait(timeout=10)
+                            if repository and time.monotonic() >= deadline:
+                                status = 'timeout'
+                            elif code or selector.select(0):
+                                raise RuntimeError(f'{client}: unexpected exit or extra turn')
                         elapsed = time.monotonic() - start
                     finally:
                         if cli.poll() is None:
@@ -179,14 +202,13 @@ def trial(client, root, calibration=None, *, repository=None):
         with (root / client).open('rb') as binary:
             sha = hashlib.file_digest(binary, 'sha256').hexdigest()
         if repository:
-            status = 'timeout' if timed_out else 'request_limit' if capped else 'completed'
             return dict(client=client, binary=sha, model=MODEL, scripted=False, requests=len(calibration.usage),
                         status=status, wall_s=elapsed, peak_bytes=peak, usage=calibration.usage,
                         **repository.capture(execute, status))
         if calibration:
             return dict(client=client, binary=sha, model=MODEL, scripted=False, requests=turn + 1,
-                        status='request_limit' if capped else 'completed',
-                        wall_s=elapsed, peak_bytes=peak, passed=not capped and calibration.grade(execute),
+                        status=status, wall_s=elapsed, peak_bytes=peak,
+                        passed=status == 'completed' and calibration.grade(execute),
                         usage=calibration.usage)
         if sp.check_output([*execute, 'git', 'ls-tree', '--name-only', 'HEAD']) != b'input.txt\noutput.txt\n':
             raise ValueError('unexpected committed tree')

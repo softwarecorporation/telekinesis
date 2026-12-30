@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess as sp
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from repo_preflight import MODEL, SHELL, trial
+from repo_preflight import MODEL, SHELL, OutputLimit, trial
 
 ENDPOINT = 'https://api.z.ai/api/coding/paas/v4/chat/completions'
 TOOL = dict(type='function', function=dict(
@@ -87,9 +87,11 @@ class Calibration:
         choice, = result['choices']
         usage = result['usage']
         counts = [usage['prompt_tokens'], usage['completion_tokens']]
-        if not all(type(n) is int and n >= 0 for n in counts):
+        if not all(type(n) is int and n > 0 for n in counts):
             raise ValueError('invalid usage')
         self.usage.append(counts)
+        if choice['finish_reason'] == 'length':
+            raise OutputLimit
         calls = choice['message'].get('tool_calls') or []
         if not calls and choice['finish_reason'] == 'stop':
             self.answer = choice['message']['content']

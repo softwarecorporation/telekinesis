@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from repo_calibration import Calibration, NoRedirect
-from repo_preflight import reply
+from repo_preflight import OutputLimit, reply
 
 
 class CalibrationTests(unittest.TestCase):
@@ -35,6 +35,19 @@ class CalibrationTests(unittest.TestCase):
         completed = json.loads(stream.strip().splitlines()[-1].removeprefix(b'data: '))['response']
         self.assertEqual(completed['usage']['total_tokens'], 140)
         self.assertEqual(completed['output'][0]['content'][0]['text'], 'Finished.')
+
+    @patch('repo_calibration.build_opener')
+    def test_truncated_shell_call_counts_usage_without_running(self, opener):
+        run = Calibration('local-test-key')
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.read.return_value = json.dumps(dict(
+            model='glm-5.3', usage=dict(prompt_tokens=700, completion_tokens=2048),
+            choices=[dict(finish_reason='length', message=dict(tool_calls=[
+                dict(function=dict(name='shell', arguments='{"command":"git add'))]))])).encode()
+        with self.assertRaises(OutputLimit):
+            run.next_command('tk', {'messages': []})
+        self.assertEqual(run.usage, [[700, 2048]])
+        self.assertFalse(run.finished)
 
     @patch('repo_calibration.build_opener')
     def test_no_fallback_on_plan_failure(self, opener):
