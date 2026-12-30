@@ -1,0 +1,66 @@
+"""Reproduce the preselected GLM repository panels without running agents or tests."""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import tarfile
+import tomllib
+
+from deep import HUB, REV
+
+SEED = 'tk-glm-v1:'
+MANIFEST_SHA = 'b8597d738daa6a8e8d5f0d13ab16d2a3540eceac5f036b9e041270b13c787e4a'
+PRIOR = '''adaptix-name-mapping-aliases aiomonitor-task-snapshots-diff
+arktype-json-schema-refs-dependencies awilix-async-container-initialization
+cattrs-partial-structuring-recovery clack-async-autocomplete-options
+expr-try-catch-errors happy-dom-abort-pending-body-reads httpx-multipart-response-parsing
+httpx-streaming-json-iteration katex-multicolumn-array-spans kombu-single-active-consumer-priority
+mobly-grouped-test-barriers obsidian-linter-link-format-conversion
+optique-conditional-option-dependencies python-statemachine-state-data-scoping
+returns-validated-error-accumulation scriggo-method-declarations sql-formatter-bigquery-pipe-formatting
+sqlfmt-create-table-ddl-formatting sqlite-utils-safe-import-checkpoints textual-richlog-follow-state
+tomlkit-toml-table-converters yjs-map-conflict-detection'''.split()
+EXCLUDED = ('bandit-', 'pwntools-', 'ipython-', 'onedump-', 'actionlint-',
+            'httpx-deterministic-cookie', 'wasmi-', 'kgateway-', 'claude-code-')
+
+
+def manifest(hub, archive):
+    pool = json.loads(hub.read_bytes())['benchmarks']['deep-swe']
+    if pool['commit'] != REV:
+        raise ValueError('wrong DeepSWE revision')
+    ordered = sorted(pool['subsets']['full'], key=lambda task: sha256((SEED + task).encode()).digest())
+    repos = {}
+    with tarfile.open(archive) as source:
+        for task in ordered:
+            if task in PRIOR or task.startswith(EXCLUDED):
+                continue
+            prefix = f'deep-swe-{REV}/tasks/{task}/'
+            files = {name: source.extractfile(prefix + name).read()
+                     for name in ('task.toml', 'instruction.md', 'tests/config.json')}
+            config = tomllib.loads(files['task.toml'].decode())
+            if any(config[role]['network_mode'] != 'no-network' for role in ('agent', 'verifier')):
+                raise ValueError(f'{task}: expected offline task')
+            meta = config['metadata']
+            url = meta['repository_url']
+            repos.setdefault(url.lower().removesuffix('.git'), dict(
+                task=task, repo=url, base=meta['base_commit_hash'], language=pool['task_strata'][task],
+                hashes={name: sha256(data).hexdigest() for name, data in files.items()}))
+    rows = sorted(repos.values(), key=lambda row: row['language'])
+    data = dict(rev=REV, hub=HUB, seed=SEED, excluded_prior=sorted(PRIOR), excluded_prefixes=EXCLUDED,
+                panels=[rows[i::3] for i in range(3)])
+    encoded = json.dumps(data, sort_keys=True, indent=2).encode()
+    if sha256(encoded).hexdigest() != MANIFEST_SHA:
+        raise ValueError('holdout differs from the frozen selection')
+    return encoded
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('hub', type=Path, help='pinned harness-leaderboard benchmarks.json')
+    parser.add_argument('archive', type=Path, help='pinned DeepSWE tarball')
+    parser.add_argument('output', type=Path, help='new local manifest file')
+    args = parser.parse_args()
+    encoded = manifest(args.hub, args.archive)
+    with args.output.open('xb') as out:
+        out.write(encoded)

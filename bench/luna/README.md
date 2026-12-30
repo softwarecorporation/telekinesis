@@ -2,6 +2,29 @@
 
 For the separate GPT-6.3 Astra runs with upstream DeepSWE and SWE-bench Pro V2 verifiers, see [the Astra protocol](ASTRA.md).
 
+### GLM-5.3 held-out repository panels
+
+Use Python 3.11+ with the [pinned hub index](https://huggingface.co/spaces/harness-hub/harness-leaderboard/raw/62314e1806886cf53a2277c5b976911b95e71eef/hlb/data/benchmarks.json)
+and [DeepSWE archive](https://codeload.github.com/datacurve-ai/deep-swe/tar.gz/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea).
+Neither command runs a model or downloads anything.
+
+```sh
+python3 -B bench/luna/holdout.py hub.json pool.tgz manifest.json
+python3 -B bench/luna/holdout_report.py manifest.json runs
+```
+
+The frozen selection excludes prior tasks and filtered prefixes, chooses one task
+per repository in seeded hash order, then deals each language across three panels.
+Keep each campaign separate. Each `runs/<task>.<client>/` must contain `generation.json`,
+`result.json`, `model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
+Use the same protocol throughout, one binary per client and one image per task.
+Each client has 240 seconds and ten responses, including its final answer.
+Timeouts, request caps and truncated responses count as failures. Missing trials
+leave a panel incomplete. Review missing required test results before scoring.
+Only tasks passed by all four clients contribute to time and memory medians.
+Each of the three panels must independently lead the best competitor by at least
+one pass in 20 and use at most 80% of each competitor's median time and peak memory.
+
 From the repository root, run `python3 -B bench/luna/report.py` to recompute
 the tables from the public measurements without a key, Docker or API calls.
 The instructions below cover a new evaluation.
@@ -10,6 +33,41 @@ The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github
 This comparison uses `gpt-6-luna` through OpenAI, with reasoning effort forced to
 `none`. Do not compare its measurements directly with upstream's GLM model,
 `max` effort request, older clients, or execution schedule.
+
+## Check native repository edits offline
+
+Run `python3 -B bench/luna/repo_preflight.py /path/to/clients` with the local
+`tk-luna-base` image and regular Linux ARM64 binaries named `tk`, `fx`,
+`opencode`, `codex` and `codex-code-mode-host` in that directory. Use the
+release builds from `clients.py` and the `tk` build under test. The command
+does not pull images, read provider keys or send inference requests.
+
+Each client gets a fresh Git repository without external networking. The
+scripted provider checks the random word returned by a native shell read
+before issuing a second command to write and commit it. It checks the tool
+result, final exit, committed files and clean worktree. `glm-5.3` selects
+client behavior only. These rows are transport checks, never model scores.
+`wall_s` covers CLI invocation through exit. `peak_bytes` is the client
+container's cgroup peak, including setup, child processes and page cache.
+The loopback bridge runs in a separate cgroup.
+
+## Calibrate the Coding Plan bridge
+
+`python3 -B bench/luna/repo_calibration.py /path/to/clients --live` first
+runs all four offline checks. Omit `--live` to stop there. Live mode requires
+`ZAI_CODING_PLAN_KEY` on the host and uses only the Z.AI Coding Plan endpoint
+with GLM-5.3. Each client gets ten requests including its final answer, at most
+40 per invocation. Provider or transport errors abort the run. Keep partial
+output separate. Never restart a partial run without accounting for its usage.
+
+The calibration asks each client to fix configuration precedence in a fresh
+two-file Git repository. Each keeps its own instructions and native shell
+executor. The model sees one common `shell(command)` schema and one call per
+turn. Commands execute inside a networkless container with a read-only root,
+temporary workspace and home, and only that client's binaries mounted read-only.
+The grader checks the committed bytes of both files and a clean worktree.
+`usage` lists input and output tokens per request. A request-limit exit is a
+failure. These calibration rows are separate from held-out repository results.
 
 ## Prepare the host and clients
 
