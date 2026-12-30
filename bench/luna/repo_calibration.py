@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess as sp
+import time
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from repo_preflight import MODEL, SHELL, OutputLimit, trial
@@ -69,6 +70,8 @@ class Calibration:
         self.key = key
         self.finished = False
         self.usage = []
+        self.turns = []
+        self.command_ids = {}
 
     def next_command(self, client, body):
         messages = history(client, body)
@@ -80,8 +83,10 @@ class Calibration:
             raise ValueError('unexpected request content')
         request = Request(ENDPOINT, data=data, headers={
             'Authorization': 'Bearer ' + self.key, 'Content-Type': 'application/json'})
+        start = time.monotonic()
         with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=45) as response:
             result = json.loads(response.read(256 * 1024))
+        plan_s = time.monotonic() - start
         if result['model'] != MODEL:
             raise ValueError('unexpected plan model')
         choice, = result['choices']
@@ -90,6 +95,8 @@ class Calibration:
         if not all(type(n) is int and n > 0 for n in counts):
             raise ValueError('invalid usage')
         self.usage.append(counts)
+        turn = dict(plan_s=plan_s, finish=choice['finish_reason'])
+        self.turns.append(turn)
         if choice['finish_reason'] == 'length':
             raise OutputLimit
         calls = choice['message'].get('tool_calls') or []
@@ -106,6 +113,7 @@ class Calibration:
         cmd = args['command']
         if set(args) != {'command'} or not isinstance(cmd, str) or not 0 < len(cmd) <= 8192:
             raise ValueError('invalid shell call')
+        turn['command_id'] = self.command_ids.setdefault(cmd, len(self.command_ids) + 1)
         return cmd
 
     def grade(self, execute):

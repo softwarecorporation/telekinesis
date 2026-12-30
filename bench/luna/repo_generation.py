@@ -113,6 +113,8 @@ def quartet(task, clients, lib, runs, manifest):
             (folder / 'started').touch(exist_ok=False)
             row = trial(client, clients, run, repository=repo)
             row.update(protocol=protocol.hexdigest(), scripted=not key)
+            if key:
+                row['turns'] = run.turns
             with generation.open('x') as out:
                 json.dump(row, out)
         row = json.loads(generation.read_bytes())

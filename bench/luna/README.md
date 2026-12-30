@@ -381,3 +381,10 @@ verification. Memory is the whole agent container's cgroup peak, including setup
 and filesystem cache. Only committed changes count. Capped trials submit an empty
 patch. Resume verifier failures with the same command. An interrupted generation
 leaves a `started` marker and requires investigation before any further inference.
+
+Live `generation.json` records `turns` in response order. `plan_s` includes the
+HTTP round trip and response decoding. Subtract its sum from `wall_s` to see
+time outside the provider calls, including startup, bridge work and tools.
+Equal `command_id` values identify identical requested commands within a trial
+without recording their text. A repeat alone does not imply unchanged output
+or even execution: a late command can be dropped at the deadline.

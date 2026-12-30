@@ -7,6 +7,20 @@ from repo_preflight import OutputLimit, reply
 
 
 class CalibrationTests(unittest.TestCase):
+    @patch('repo_calibration.time.monotonic', side_effect=[0, 1, 2, 5, 6, 8])
+    @patch('repo_calibration.build_opener')
+    def test_repeated_commands_have_local_ids_without_recording_contents(self, opener, clock):
+        run = Calibration('local-test-key')
+        response = opener.return_value.open.return_value.__enter__.return_value
+        for cmd in ('cat loader.py', 'cat layers.py', 'cat loader.py'):
+            fn = dict(name='shell', arguments=json.dumps(dict(command=cmd)))
+            response.read.return_value = json.dumps(dict(
+                model='glm-5.3', usage=dict(prompt_tokens=123, completion_tokens=17),
+                choices=[dict(finish_reason='tool_calls', message=dict(tool_calls=[dict(function=fn)]))])).encode()
+            self.assertEqual(run.next_command('tk', {'messages': []}), cmd)
+        self.assertEqual(run.turns, [dict(plan_s=s, finish='tool_calls', command_id=i)
+                                     for s, i in [(1, 1), (3, 2), (2, 1)]])
+
     @patch('repo_calibration.build_opener')
     def test_codex_shell_history_and_usage_cross_the_plan_bridge(self, opener):
         run = Calibration('local-test-key')
