@@ -97,14 +97,44 @@ def quartet(task, clients, lib, runs, manifest):
             raise ValueError('expected regular runtime libraries')
         protocol.update(path.name.encode() + digest(path).encode())
     protocol.update(digest(clients / 'codex-code-mode-host').encode())
+    scripted = manifest is None
     order = list(SHELL)
+    binaries = {client: digest(clients / client) for client in order}
+    if len(set(binaries.values())) != len(order):
+        raise ValueError('expected four distinct clients')
+
+    def validate(folder, row):
+        if (row['scripted'] is not scripted or row['protocol'] != protocol.hexdigest()
+                or row['client'] not in binaries or row['binary'] != binaries[row['client']]
+                or folder.name != f"{row['task']}.{row['client']}"
+                or row['patch_sha256'] != digest(folder / 'model.patch')):
+            raise ValueError(f'incompatible saved generation: {folder}')
+
+    # Check the entire campaign before spending quota on the first missing client.
+    saved = {}
+    for folder in runs.glob('*'):
+        generation = folder / 'generation.json'
+        result = folder / 'result.json'
+        if generation.exists():
+            row = json.loads(generation.read_bytes())
+            validate(folder, row)
+            if result.exists():
+                graded = json.loads(result.read_bytes())
+                if scripted or type(graded.pop('passed', None)) is not bool or graded != row:
+                    raise ValueError(f'incompatible saved result: {folder}')
+            saved[folder] = row
+        elif (folder / 'started').exists() or result.exists():
+            raise ValueError(f'interrupted generation: {folder}')
+
     offset %= len(order)
     for client in order[offset:] + order[:offset]:
         folder = runs / f'{task.name}.{client}'
         folder.mkdir(parents=True, exist_ok=True)
         result = folder / 'result.json'
         generation = folder / 'generation.json'
-        if not generation.exists():
+        if folder in saved:
+            row = saved[folder]
+        else:
             repo = Repository(task, lib, folder)
             run = Calibration(key) if key else Probe()
             if key:
@@ -112,17 +142,13 @@ def quartet(task, clients, lib, runs, manifest):
             # An interrupted generation must be investigated, never silently retried.
             (folder / 'started').touch(exist_ok=False)
             row = trial(client, clients, run, repository=repo)
-            row.update(protocol=protocol.hexdigest(), scripted=not key)
+            row.update(protocol=protocol.hexdigest(), scripted=scripted)
             if key:
                 row['turns'] = run.turns
+            validate(folder, row)
             with generation.open('x') as out:
                 json.dump(row, out)
-        row = json.loads(generation.read_bytes())
         patch = folder / 'model.patch'
-        if (row['scripted'] != (not key) or row['protocol'] != protocol.hexdigest()
-                or row['binary'] != digest(clients / client) or row['patch_sha256'] != digest(patch)
-                or row['task'] != task.name or row['client'] != client):
-            raise ValueError('incompatible saved generation')
         if not key:
             lines = patch.read_bytes().splitlines()
             if (row['status'] != 'completed' or len(lines) != 7 or lines[0] != b'diff --git a/.probe b/.probe'

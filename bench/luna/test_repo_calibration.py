@@ -1,12 +1,35 @@
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from repo_calibration import Calibration, NoRedirect
+from repo_generation import quartet
 from repo_preflight import OutputLimit, reply
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_changed_campaign_stops_before_starting_another_task(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clients = root / 'clients'
+            clients.mkdir()
+            for name in ('tk', 'fx', 'opencode', 'codex', 'codex-code-mode-host'):
+                (clients / name).write_text(name)
+            lib = root / 'lib'
+            lib.mkdir()
+            saved = root / 'runs/previous.codex'
+            saved.mkdir(parents=True)
+            (saved / 'started').touch()
+            with self.assertRaisesRegex(ValueError, 'interrupted'):
+                quartet(root / 'next', clients, lib, saved.parent, None)
+            (saved / 'generation.json').write_text(json.dumps(dict(
+                task='previous', client='codex', scripted=True, protocol='old', binary='old')))
+            with self.assertRaisesRegex(ValueError, 'incompatible'):
+                quartet(root / 'next', clients, lib, saved.parent, None)
+            self.assertEqual(list(saved.parent.iterdir()), [saved])
+
     @patch('repo_calibration.time.monotonic', side_effect=[0, 1, 2, 5, 6, 8])
     @patch('repo_calibration.build_opener')
     def test_repeated_commands_have_local_ids_without_recording_contents(self, opener, clock):
