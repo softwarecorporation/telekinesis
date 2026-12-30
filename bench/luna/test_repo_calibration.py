@@ -1,0 +1,43 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from repo_calibration import Calibration, NoRedirect
+from repo_preflight import reply
+
+
+class CalibrationTests(unittest.TestCase):
+    @patch('repo_calibration.build_opener')
+    def test_codex_shell_history_and_usage_cross_the_plan_bridge(self, opener):
+        run = Calibration('local-test-key')
+        body = dict(model='glm-5.3', tools=[dict(type='function', name='exec_command')], input=[
+            dict(type='message', role='user', content=[dict(type='input_text', text=run.prompt)]),
+            dict(type='function_call', call_id='x', name='exec_command', arguments='{"cmd":"ls"}'),
+            dict(type='function_call_output', call_id='x', output='loader.py'),
+        ])
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.read.return_value = json.dumps(dict(
+            model='glm-5.3', usage=dict(prompt_tokens=123, completion_tokens=17),
+            choices=[dict(finish_reason='stop', message=dict(content='Finished.'))])).encode()
+        _, stream = reply('codex', '/v1/responses', body, 1, None, run)
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, 'https://api.z.ai/api/coding/paas/v4/chat/completions')
+        self.assertIsInstance(opener.call_args.args[1], NoRedirect)
+        self.assertNotIn(b'local-test-key', request.data)
+        sent = json.loads(request.data)
+        self.assertEqual([tool['function']['name'] for tool in sent['tools']], ['shell'])
+        call, result = sent['messages'][-2:]
+        fn = call['tool_calls'][0]['function']
+        self.assertEqual(fn['name'], 'shell')
+        self.assertEqual(json.loads(fn['arguments']), {'command': 'ls'})
+        self.assertEqual(result, dict(role='tool', tool_call_id='x', content='loader.py'))
+        completed = json.loads(stream.strip().splitlines()[-1].removeprefix(b'data: '))['response']
+        self.assertEqual(completed['usage']['total_tokens'], 140)
+        self.assertEqual(completed['output'][0]['content'][0]['text'], 'Finished.')
+
+    @patch('repo_calibration.build_opener')
+    def test_no_fallback_on_plan_failure(self, opener):
+        opener.return_value.open.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            Calibration('local-test-key').next_command('tk', {'messages': []})
+        opener.return_value.open.assert_called_once()

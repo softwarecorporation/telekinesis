@@ -28,6 +28,24 @@ client behavior only. These rows are transport checks, never model scores.
 container's cgroup peak, including setup, child processes and page cache.
 The loopback bridge runs in a separate cgroup.
 
+## Calibrate the Coding Plan bridge
+
+`python3 -B bench/luna/repo_calibration.py /path/to/clients --live` first
+runs all four offline checks. Omit `--live` to stop there. Live mode requires
+`ZAI_CODING_PLAN_KEY` on the host and uses only the Z.AI Coding Plan endpoint
+with GLM-5.3. Each client gets ten requests including its final answer, at most
+40 per invocation. Provider or transport errors abort the run. Keep partial
+output separate. Never restart a partial run without accounting for its usage.
+
+The calibration asks each client to fix configuration precedence in a fresh
+two-file Git repository. Each keeps its own instructions and native shell
+executor. The model sees one common `shell(command)` schema and one call per
+turn. Commands execute inside a networkless container with a read-only root,
+temporary workspace and home, and only that client's binaries mounted read-only.
+The grader checks the committed bytes of both files and a clean worktree.
+`usage` lists input and output tokens per request. A request-limit exit is a
+failure. These calibration rows are separate from held-out repository results.
+
 ## Prepare the host and clients
 
 Use Python 3.12 or newer, Git, curl, tar, and Docker with Linux ARM64 support and
