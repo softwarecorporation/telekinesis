@@ -399,6 +399,9 @@ python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB RUNS --live-manifest m
 
 One invocation rotates the starting client by task and allows up to ten GLM-5.3
 responses and 240 seconds per client. These are constrained shell-only runs.
+The bridge forwards only the first shell call per response for every client.
+It counts all response tokens and records discarded calls as `extra_calls` in
+the turn log. It never retries the response or combines shell commands.
 Wall time includes client startup and model calls, excluding container setup and
 verification. Memory is the whole agent container's cgroup peak, including setup
 and filesystem cache. Only committed changes count. Capped trials submit an empty

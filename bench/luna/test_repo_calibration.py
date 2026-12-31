@@ -96,6 +96,23 @@ class CalibrationTests(unittest.TestCase):
                                      for s, i in [(1, 1), (3, 2), (2, 1)]])
 
     @patch('repo_calibration.build_opener')
+    def test_multiple_calls_share_one_response_and_only_first_reaches_client(self, opener):
+        response = opener.return_value.open.return_value.__enter__.return_value
+        calls = [dict(function=dict(name='shell', arguments=json.dumps(dict(command=cmd))))
+                 for cmd in ('cat loader.py', 'cat layers.py')]
+        response.read.return_value = json.dumps(dict(
+            model='glm-5.3', usage=dict(prompt_tokens=126, completion_tokens=50),
+            choices=[dict(finish_reason='tool_calls', message=dict(tool_calls=calls))])).encode()
+        run = Calibration('local-test-key')
+        body = dict(model='glm-5.3', stream=False, tools=[dict(function=dict(name='shell'))],
+                    messages=[dict(role='user', content=run.prompt)])
+        _, data = reply('opencode', '/v1/chat/completions', body, 0, None, run)
+        call, = json.loads(data)['choices'][0]['message']['tool_calls']
+        self.assertEqual(json.loads(call['function']['arguments']), {'command': 'cat loader.py'})
+        self.assertEqual(run.usage, [[126, 50]])
+        self.assertEqual(run.turns[0]['extra_calls'], 1)
+
+    @patch('repo_calibration.build_opener')
     def test_codex_shell_history_and_usage_cross_the_plan_bridge(self, opener):
         run = Calibration('local-test-key')
         run.prompt = 'Read loader.py.\nCommit the fix.\n'

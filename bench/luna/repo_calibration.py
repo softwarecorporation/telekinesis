@@ -50,7 +50,7 @@ def history(client, body):
                 content = ''.join(part['text'] for part in content)
             messages.append(dict(role='system' if role == 'developer' else role, content=content))
     messages.insert(0, dict(role='system', content=(
-        'Only shell(command) is available for this task. Use one call per turn. '
+        'Only shell(command) is available. Only the first call per turn will run. '
         'You have at most 10 responses including your final answer.')))
     return messages
 
@@ -106,10 +106,11 @@ class Calibration:
                 raise ValueError('missing final answer')
             self.finished = True
             return None
-        call, = calls
-        if choice['finish_reason'] != 'tool_calls' or call['function']['name'] != 'shell':
+        if choice['finish_reason'] != 'tool_calls' or not calls or calls[0]['function']['name'] != 'shell':
             raise ValueError('unexpected model response')
-        args = json.loads(call['function']['arguments'])
+        if len(calls) > 1:
+            turn['extra_calls'] = len(calls) - 1
+        args = json.loads(calls[0]['function']['arguments'])
         cmd = args['command']
         if set(args) != {'command'} or not isinstance(cmd, str) or not 0 < len(cmd) <= 8192:
             raise ValueError('invalid shell call')
