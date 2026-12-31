@@ -13,8 +13,13 @@ python3 -B bench/luna/holdout.py hub.json pool.tgz manifest.json
 python3 -B bench/luna/holdout_report.py manifest.json runs
 ```
 
-The frozen selection excludes prior tasks and filtered prefixes, chooses one task
+The initial selection excludes prior tasks and filtered prefixes, chooses one task
 per repository in seeded hash order, then deals each language across three panels.
+The bridge stopped on a multi-call response during `participle-grammar-conflict-analysis`.
+Exclude that pilot from scoring. Its slot takes the first unused task in the same
+language and seed order whose repository is absent from panel one. All other slots
+stay fixed. This gives 60 distinct tasks across 59 repositories: panels one and
+three use different OPA tasks. Each panel still has 20 distinct repositories.
 Keep each campaign separate. Each `runs/<task>.<client>/` must contain `generation.json`,
 `result.json`, `model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
 Use the same protocol throughout, one binary per client and one image per task.
@@ -399,6 +404,9 @@ python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB RUNS --live-manifest m
 
 One invocation rotates the starting client by task and allows up to ten GLM-5.3
 responses and 240 seconds per client. These are constrained shell-only runs.
+The bridge forwards only the first shell call per response for every client.
+It counts all response tokens and records discarded calls as `extra_calls` in
+the turn log. It never retries the response or combines shell commands.
 Wall time includes client startup and model calls, excluding container setup and
 verification. Memory is the whole agent container's cgroup peak, including setup
 and filesystem cache. Only committed changes count. Capped trials submit an empty

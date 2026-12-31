@@ -10,7 +10,7 @@ import tomllib
 from deep import HUB, REV
 
 SEED = 'tk-glm-v1:'
-MANIFEST_SHA = 'b8597d738daa6a8e8d5f0d13ab16d2a3540eceac5f036b9e041270b13c787e4a'
+MANIFEST_SHA = '1a08566356281de45e49d10d65203995ece171fd7ec1dd5e412a374c2b907f7b'
 PRIOR = '''adaptix-name-mapping-aliases aiomonitor-task-snapshots-diff
 arktype-json-schema-refs-dependencies awilix-async-container-initialization
 cattrs-partial-structuring-recovery clack-async-autocomplete-options
@@ -31,6 +31,7 @@ def manifest(hub, archive):
         raise ValueError('wrong DeepSWE revision')
     ordered = sorted(pool['subsets']['full'], key=lambda task: sha256((SEED + task).encode()).digest())
     repos = {}
+    reserves = []
     with tarfile.open(archive) as source:
         for task in ordered:
             if task in PRIOR or task.startswith(EXCLUDED):
@@ -43,12 +44,22 @@ def manifest(hub, archive):
                 raise ValueError(f'{task}: expected offline task')
             meta = config['metadata']
             url = meta['repository_url']
-            repos.setdefault(url.lower().removesuffix('.git'), dict(
-                task=task, repo=url, base=meta['base_commit_hash'], language=pool['task_strata'][task],
-                hashes={name: sha256(data).hexdigest() for name, data in files.items()}))
+            row = dict(task=task, repo=url, base=meta['base_commit_hash'], language=pool['task_strata'][task],
+                       hashes={name: sha256(data).hexdigest() for name, data in files.items()})
+            repo = url.lower().removesuffix('.git')
+            if repo in repos:
+                reserves.append((repo, row))
+            else:
+                repos[repo] = row
     rows = sorted(repos.values(), key=lambda row: row['language'])
-    data = dict(rev=REV, hub=HUB, seed=SEED, excluded_prior=sorted(PRIOR), excluded_prefixes=EXCLUDED,
-                panels=[rows[i::3] for i in range(3)])
+    panels = [rows[i::3] for i in range(3)]
+    # Replace the interrupted pilot after dealing, preserving every other slot.
+    pilot = panels[0][0]
+    occupied = {row['repo'].lower().removesuffix('.git') for row in panels[0]}
+    panels[0][0] = next(row for repo, row in reserves
+                        if repo not in occupied and row['language'] == pilot['language'])
+    data = dict(rev=REV, hub=HUB, seed=SEED, excluded_prior=sorted([*PRIOR, pilot['task']]),
+                excluded_prefixes=EXCLUDED, panels=panels)
     encoded = json.dumps(data, sort_keys=True, indent=2).encode()
     if sha256(encoded).hexdigest() != MANIFEST_SHA:
         raise ValueError('holdout differs from the frozen selection')
