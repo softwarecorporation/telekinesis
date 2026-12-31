@@ -13,8 +13,13 @@ python3 -B bench/luna/holdout.py hub.json pool.tgz manifest.json
 python3 -B bench/luna/holdout_report.py manifest.json runs
 ```
 
-The frozen selection excludes prior tasks and filtered prefixes, chooses one task
+The initial selection excludes prior tasks and filtered prefixes, chooses one task
 per repository in seeded hash order, then deals each language across three panels.
+The bridge stopped on a multi-call response during `participle-grammar-conflict-analysis`.
+Exclude that pilot from scoring. Its slot takes the first unused task in the same
+language and seed order whose repository is absent from panel one. All other slots
+stay fixed. This gives 60 distinct tasks across 59 repositories: panels one and
+three use different OPA tasks. Each panel still has 20 distinct repositories.
 Keep each campaign separate. Each `runs/<task>.<client>/` must contain `generation.json`,
 `result.json`, `model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
 Use the same protocol throughout, one binary per client and one image per task.
