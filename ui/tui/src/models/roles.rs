@@ -2,7 +2,7 @@
 use super::*;
 use std::time::Duration;
 
-#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct Roles {
     pub main: String,
     pub oracle: String,
@@ -107,7 +107,7 @@ fn select(provider: &str, models: &[ModelInfo], catalog: &ModelsDevProvider) -> 
     })
 }
 
-async fn discover(provider: &str) -> Option<Roles> {
+async fn discover(provider: &str, live: &mut bool) -> Option<Roles> {
     use crate::providers::{oauth_provider, saved_token_async};
     use sha2::{Digest, Sha256};
     let login = match provider {
@@ -148,6 +148,9 @@ async fn discover(provider: &str) -> Option<Roles> {
         _ => provider,
     };
     let listing = async {
+        // A disk hit above contains only role IDs. Mark live discovery before
+        // awaiting it so a timeout does not start a second wait in exec.
+        *live = true;
         let models = if let Some(target) = target {
             let (_, entries) = live_entries(target, None).await;
             live_infos_with_metadata(provider, entries, &HashMap::new())
@@ -209,11 +212,26 @@ fn offline(provider: &str) -> Option<Roles> {
 }
 
 pub(crate) fn defaults(rt: &tokio::runtime::Runtime, provider: &str) -> Option<Roles> {
-    rt.block_on(async {
-        tokio::time::timeout(Duration::from_millis(1500), discover(provider))
+    if let Ok(Some(roles)) =
+        EXEC_LISTING.try_with(|listing| listing.borrow().live_roles.get(provider).cloned())
+    {
+        return roles;
+    }
+    let mut live = false;
+    let roles = rt.block_on(async {
+        tokio::time::timeout(Duration::from_millis(1500), discover(provider, &mut live))
             .await
             .unwrap_or_else(|_| offline(provider))
-    })
+    });
+    if live {
+        let _ = EXEC_LISTING.try_with(|listing| {
+            listing
+                .borrow_mut()
+                .live_roles
+                .insert(provider.to_owned(), roles.clone());
+        });
+    }
+    roles
 }
 
 #[cfg(test)]
