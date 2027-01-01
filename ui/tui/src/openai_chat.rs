@@ -243,13 +243,13 @@ async fn pump_chat_sse<S, T, E>(
         });
         // An always-ready stream can win even an expired Tokio timeout.
         if wait.is_zero() && state.trailer_deadline.is_some() {
-            state.finish(&tx);
+            state.complete(&tx);
             return;
         }
         let next = match tokio::time::timeout(wait, byte_stream.next()).await {
             Ok(next) => next,
             Err(_) if state.trailer_deadline.is_some() => {
-                state.finish(&tx);
+                state.complete(&tx);
                 return;
             }
             Err(_) => {
@@ -275,7 +275,7 @@ async fn pump_chat_sse<S, T, E>(
         }) {
             Ok(true) => return,
             Ok(false) if next.is_none() => {
-                state.finish(&tx);
+                state.complete(&tx);
                 return;
             }
             Ok(false) => {}
@@ -355,6 +355,8 @@ pub(crate) fn chat_request_body(
 struct ChatStreamState {
     calls: BTreeMap<usize, ToolCall>,
     trailer_deadline: Option<tokio::time::Instant>,
+    /// `length` and `content_filter` are truncated replies, not a normal stop.
+    incomplete: Option<&'static str>,
 }
 
 impl ChatStreamState {
@@ -366,6 +368,19 @@ impl ChatStreamState {
             let _ = tx.send(Ok(StreamEvent::ToolCall(call)));
         }
         let _ = tx.send(Ok(StreamEvent::Done));
+    }
+
+    fn complete(
+        &mut self,
+        tx: &tokio::sync::mpsc::UnboundedSender<Result<StreamEvent, ProviderError>>,
+    ) {
+        if let Some(reason) = self.incomplete.take() {
+            let _ = tx.send(Err(ProviderError::Api(format!(
+                "incomplete response: finish_reason={reason}"
+            ))));
+            return;
+        }
+        self.finish(tx);
     }
 }
 
@@ -386,7 +401,7 @@ fn handle_chat_sse_block(
         .join("\n");
     // A usage-only trailer may follow finish_reason, before [DONE] or EOF.
     if data == "[DONE]" {
-        state.finish(tx);
+        state.complete(tx);
         return Ok(true);
     }
     if data.is_empty() {
@@ -399,10 +414,17 @@ fn handle_chat_sse_block(
     }
     let choice = &event["choices"][0];
     // Allow a late usage trailer, but never extend the window on keepalives.
-    if choice["finish_reason"].is_string() {
+    // Only `stop` and `tool_calls` are complete replies. A truncated empty
+    // `length` or `content_filter` must not look like a normal stop.
+    if let Some(reason) = choice["finish_reason"].as_str() {
         state
             .trailer_deadline
             .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(500));
+        state.incomplete = match reason {
+            "length" => Some("length"),
+            "content_filter" => Some("content_filter"),
+            _ => None,
+        };
     }
     let delta = &choice["delta"];
     if let Some(content) = delta.get("content").and_then(Value::as_str) {
@@ -664,6 +686,69 @@ mod tests {
         assert_eq!(call.id, "c1");
         assert_eq!(call.name, "ls");
         assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Done)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn empty_truncation_is_incomplete_with_or_without_usage() {
+        for reason in ["length", "content_filter"] {
+            for (usage, cached) in [(false, 0), (true, 6)] {
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let payload = if usage {
+                    format!(
+                        "data: {{\"choices\":[{{\"finish_reason\":\"{reason}\"}}],\"usage\":{{\"prompt_tokens\":10,\"prompt_tokens_details\":{{\"cached_tokens\":{cached}}}}}}}\n\n"
+                    )
+                } else {
+                    format!("data: {{\"choices\":[{{\"finish_reason\":\"{reason}\"}}]}}\n\n")
+                };
+                let chunks = [payload.as_str(), "data: [DONE]\n\n"];
+                pump_chat_sse(
+                    stream::iter(chunks.map(Ok::<_, std::io::Error>)),
+                    tx,
+                    Duration::from_secs(1),
+                )
+                .await;
+                if usage {
+                    assert!(matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Usage(u))
+                        if (u.input_tokens, u.cache_read_tokens) == (10, cached)));
+                }
+                match rx.try_recv() {
+                    Ok(Err(ProviderError::Api(message))) => {
+                        assert_eq!(
+                            message,
+                            format!("incomplete response: finish_reason={reason}")
+                        );
+                        assert!(!message.contains("401"));
+                    }
+                    other => panic!("expected incomplete {reason}, got {other:?}"),
+                }
+                assert!(rx.try_recv().is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn truncated_reply_errors_when_the_usage_trailer_never_arrives() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let chunks = stream::iter([Ok::<_, std::io::Error>(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n",
+        )])
+        .chain(stream::pending());
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            pump_chat_sse(chunks, tx, Duration::from_secs(120)),
+        )
+        .await
+        .expect("length must not wait for the idle timeout");
+        assert!(
+            matches!(rx.try_recv().unwrap(), Ok(StreamEvent::Delta(text)) if text == "partial")
+        );
+        match rx.try_recv() {
+            Ok(Err(ProviderError::Api(message))) => {
+                assert_eq!(message, "incomplete response: finish_reason=length");
+            }
+            other => panic!("expected length error, got {other:?}"),
+        }
         assert!(rx.try_recv().is_err());
     }
 }
