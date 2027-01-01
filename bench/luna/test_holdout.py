@@ -2,6 +2,7 @@ import unittest
 
 from holdout_report import CLIENTS, summarize
 from official_grade import pro_test_names
+from pro_control import check_control
 
 
 class ProTests(unittest.TestCase):
@@ -11,6 +12,21 @@ class ProTests(unittest.TestCase):
             self.assertEqual(pro_test_names(names), set(names))
         with self.assertRaises(ValueError):
             pro_test_names("[' ']")
+
+    def test_control_requires_observed_failures_and_preserved_tests(self):
+        config = dict(fail_to_pass="['bug', 'partial']", pass_to_pass=['stable'])
+        reference = dict(tests=[dict(name=n, status='PASSED') for n in ('bug', 'partial', 'stable')])
+        pristine = dict(tests=[dict(name='bug', status='FAILED'), *reference['tests'][1:]])
+        self.assertEqual(check_control(config, pristine, reference),
+                         dict(failed_then_passed=1, already_passing=1, preserved=1))
+        for bad in [reference, dict(tests=pristine['tests'][1:]),
+                    dict(tests=pristine['tests'] + reference['tests'][:1]),
+                    dict(tests=[dict(name='bug', status='ERROR'), *reference['tests'][1:]]),
+                    dict(tests=[*pristine['tests'][:2], dict(name='stable', status='FAILED')])]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_control(config, bad, reference)
+        with self.assertRaises(ValueError):
+            check_control(config, pristine, pristine)
 
 
 class PanelTests(unittest.TestCase):

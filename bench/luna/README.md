@@ -103,6 +103,19 @@ The frozen digest covers the prompts, task configuration, verifier files and
 including `@sha256:…`. Before inference, verify offline that the pristine checkout
 fails and the reference passes. Keep these panels separate from DeepSWE and Astra.
 
+Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
+line can mean either a failure or a test that never ran. Check the actual rows:
+
+```sh
+python3 -B bench/luna/pro_control.py pro.json "$task" pristine/output.json reference/output.json
+```
+
+The check requires at least one observed failure on the pristine checkout,
+all preservation tests passing on both checkouts and every required test passing
+on the reference. It reports how many intended failures already passed. Missing,
+duplicate, skipped or errored required tests need review. This checks the test
+reports only; verify the image digest and clean starting commit separately.
+
 ## Reproduce the Luna comparison
 
 The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).
