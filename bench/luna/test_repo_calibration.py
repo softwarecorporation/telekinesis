@@ -87,7 +87,7 @@ class CalibrationTests(unittest.TestCase):
 
     @patch('repo_calibration.time.monotonic', side_effect=[0, 1, 2, 5, 6, 8])
     @patch('repo_calibration.build_opener')
-    def test_repeated_commands_have_local_ids_without_recording_contents(self, opener, clock):
+    def test_repeated_commands_share_a_digest_without_recording_contents(self, opener, clock):
         run = Calibration('local-test-key')
         response = opener.return_value.open.return_value.__enter__.return_value
         for cmd in ('cat loader.py', 'cat layers.py', 'cat loader.py'):
@@ -96,8 +96,12 @@ class CalibrationTests(unittest.TestCase):
                 model='glm-5.3', usage=dict(prompt_tokens=123, completion_tokens=17),
                 choices=[dict(finish_reason='tool_calls', message=dict(tool_calls=[dict(function=fn)]))])).encode()
             self.assertEqual(run.next_command('tk', {'messages': []}), cmd)
-        self.assertEqual(run.turns, [dict(plan_s=s, finish='tool_calls', command_id=i)
-                                     for s, i in [(1, 1), (3, 2), (2, 1)]])
+        digests = {cmd: sha256(cmd.encode()).hexdigest()
+                   for cmd in ('cat loader.py', 'cat layers.py')}
+        self.assertEqual(run.turns, [
+            dict(plan_s=s, finish='tool_calls', command_id=i, command_sha256=digests[cmd])
+            for s, i, cmd in [(1, 1, 'cat loader.py'), (3, 2, 'cat layers.py'), (2, 1, 'cat loader.py')]])
+        self.assertNotIn('cat loader.py', json.dumps(run.turns))
 
     @patch('repo_calibration.build_opener')
     def test_multiple_calls_share_one_response_and_only_first_reaches_client(self, opener):
