@@ -15,6 +15,7 @@ REV = '66f92766bba642462d4bbe5479e83f91f9211862'
 MANIFEST_SHA = 'fb55281f78d431d9a12f9677ad68a8af2cb0a4a7919f603e72c0eec71186b84c'
 PANEL_ONE_SHA = '5193e90a52421d07f32b24953dd3d4330866ab3214e0e063f240e7d3ffd71e8e'
 PANEL_TWO_SHA = '1ad7729314d99783be8a3be3c6b33f7f50cbb0bdab0db5e0bba2452a844e2c45'
+FROZEN_MANIFESTS = (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA)
 SUBSTITUTIONS = (
     {'element-hq__element-web': [2], 'internetarchive__openlibrary': [11]},
     {'element-hq__element-web': [1], 'NodeBB__NodeBB': [12, 15]},
@@ -82,7 +83,7 @@ def manifest(archive, *, checked=0):
             raise ValueError(f'insufficient tasks: {repo}')
     data = dict(rev=REV, seed=SEED, excluded_prior=prior, panels=panels)
     encoded = json.dumps(data, sort_keys=True, indent=2).encode()
-    if sha256(encoded).hexdigest() != (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA)[checked]:
+    if sha256(encoded).hexdigest() != FROZEN_MANIFESTS[checked]:
         raise ValueError('Pro V2 holdout differs from the frozen selection')
     return encoded
 

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from official_grade import pro_test_names, pro_test_statuses
-from pro_holdout import MANIFEST_SHA, PANEL_ONE_SHA
+from pro_holdout import FROZEN_MANIFESTS
 
 
 def check_control(config, pristine, reference, candidate=None):
@@ -47,7 +47,7 @@ if __name__ == '__main__':
     parser.add_argument('--candidate', type=Path, help='compare a completed patch against pristine output')
     args = parser.parse_args()
     data = args.manifest.read_bytes()
-    if sha256(data).hexdigest() not in (MANIFEST_SHA, PANEL_ONE_SHA):
+    if sha256(data).hexdigest() not in FROZEN_MANIFESTS:
         parser.error('expected the frozen Pro V2 manifest')
     tasks = {e['task']: e for panel in json.loads(data)['panels'] for e in panel}
     config = (args.task / 'tests/config.json').read_bytes()
