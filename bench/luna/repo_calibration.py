@@ -1,6 +1,7 @@
 """Calibrate the native shell bridge, never a held-out score. Offline by default."""
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -123,6 +124,7 @@ class Calibration:
         if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 8192 or '\x00' in cmd:
             raise InvalidCall
         turn['command_id'] = self.command_ids.setdefault(cmd, len(self.command_ids) + 1)
+        turn['command_sha256'] = sha256(cmd.encode()).hexdigest()
         return cmd
 
     def grade(self, execute):
