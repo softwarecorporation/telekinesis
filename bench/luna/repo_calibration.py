@@ -8,7 +8,7 @@ import subprocess as sp
 import time
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from repo_preflight import MODEL, PLAN_MODELS, SHELL, OutputLimit, trial
+from repo_preflight import MODEL, PLAN_MODELS, SHELL, InvalidCall, OutputLimit, trial
 
 ENDPOINT = 'https://api.z.ai/api/coding/paas/v4/chat/completions'
 TOOL = dict(type='function', function=dict(
@@ -113,10 +113,15 @@ class Calibration:
             raise ValueError('unexpected model response')
         if len(calls) > 1:
             turn['extra_calls'] = len(calls) - 1
-        args = json.loads(calls[0]['function']['arguments'])
+        try:
+            args = json.loads(calls[0]['function'].get('arguments'))
+        except (json.JSONDecodeError, TypeError) as error:
+            raise InvalidCall from error
+        if not isinstance(args, dict) or set(args) != {'command'}:
+            raise InvalidCall
         cmd = args['command']
-        if set(args) != {'command'} or not isinstance(cmd, str) or not 0 < len(cmd) <= 8192:
-            raise ValueError('invalid shell call')
+        if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 8192 or '\x00' in cmd:
+            raise InvalidCall
         turn['command_id'] = self.command_ids.setdefault(cmd, len(self.command_ids) + 1)
         return cmd
 

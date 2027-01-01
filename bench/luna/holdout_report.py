@@ -14,6 +14,7 @@ from repo_preflight import MODEL, PLAN_MODELS
 
 CLIENTS = ('tk', 'codex', 'opencode', 'fx')
 OPA = 'opa-rego-rule-profiling'
+V2_MANIFEST_SHA = '1a08566356281de45e49d10d65203995ece171fd7ec1dd5e412a374c2b907f7b'
 
 
 def changed_only(log, patch_sha256):
@@ -57,7 +58,7 @@ def verified_rows(root, panels, model=MODEL, *, tasks_root=None):
         entry = tasks[task]
         if (row['model'] != model or row['scripted'] is not False
                 or row['base'] != entry['base'] or row['prompt'] != entry['hashes']['instruction.md']
-                or row['status'] not in ('completed', 'timeout', 'request_limit', 'output_limit')
+                or row['status'] not in ('completed', 'timeout', 'request_limit', 'output_limit', 'invalid_call')
                 or type(row['requests']) is not int or not 1 <= row['requests'] <= 10
                 or (row['status'] == 'request_limit' and row['requests'] != 10)
                 or (row['status'] == 'completed' and row['wall_s'] > 240)
@@ -76,7 +77,7 @@ def verified_rows(root, panels, model=MODEL, *, tasks_root=None):
             raise ValueError(f'incomparable trial: {result}')
         patch = result.with_name('model.patch').read_bytes()
         if row['status'] != 'completed' and patch:
-            raise ValueError(f'nonempty submission after budget exhaustion: {result}')
+            raise ValueError(f'nonempty submission after incomplete generation: {result}')
         job = result.with_name('accepted_job').read_text().strip()
         if not re.fullmatch('deep-[a-z0-9_]+', job) or sha256(patch).hexdigest() != row['patch_sha256']:
             raise ValueError(f'invalid replay: {result}')
@@ -89,7 +90,8 @@ def verified_rows(root, panels, model=MODEL, *, tasks_root=None):
         for name, digest in entry['hashes'].items():
             if sha256((source / name).read_bytes()).hexdigest() != digest:
                 raise ValueError(f'changed verifier inputs: {task}/{name}')
-        if count := missing_tests(run, trial):
+        # An incomplete generation already failed before the pristine base was replayed.
+        if row['status'] == 'completed' and (count := missing_tests(run, trial)):
             raise ValueError(f'{task}.{client}: {count} required tests unobserved; review replay')
         row['passed'] = row['status'] == 'completed' and trial['verifier_result']['rewards']['reward'] == 1
         if row['passed'] is not reported:
@@ -145,7 +147,7 @@ if __name__ == '__main__':
     parser.add_argument('--model', choices=PLAN_MODELS, default=MODEL)
     args = parser.parse_args()
     data = args.manifest.read_bytes()
-    if sha256(data).hexdigest() != MANIFEST_SHA or not args.runs.is_dir():
+    if sha256(data).hexdigest() not in (MANIFEST_SHA, V2_MANIFEST_SHA) or not args.runs.is_dir():
         parser.error('expected the frozen manifest and a run directory')
     panels = json.loads(data)['panels']
     reports = summarize(panels, verified_rows(args.runs, panels, args.model, tasks_root=args.tasks_root))

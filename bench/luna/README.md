@@ -15,11 +15,12 @@ python3 -B bench/luna/holdout_report.py manifest.json runs
 
 The initial selection excludes prior tasks and filtered prefixes, chooses one task
 per repository in seeded hash order, then deals each language across three panels.
-The bridge stopped on a multi-call response during `participle-grammar-conflict-analysis`.
-Exclude that pilot from scoring. Its slot takes the first unused task in the same
-language and seed order whose repository is absent from panel one. All other slots
-stay fixed. This gives 60 distinct tasks across 59 repositories: panels one and
-three use different OPA tasks. Each panel still has 20 distinct repositories.
+The bridge stopped on multiple calls during `participle-grammar-conflict-analysis`
+and on malformed arguments during `opa-rego-rule-profiling`. Neither quartet
+produced a score. Each time, the same slot took the next unused task in the same
+language and seed order from a repository absent from panel one. Version 3 starts
+with `anko-default-function-arguments`. The other 59 slots stay fixed. Panels one
+and three use different Anko tasks. Each panel has 20 distinct repositories.
 Keep each campaign separate. Each `runs/<task>.<client>/` must contain `generation.json`,
 `result.json`, `model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
 When checking runs copied from another machine, pass `--tasks-root /path/to/deep-swe/tasks`
@@ -27,13 +28,15 @@ to `holdout_report.py`. The report checks the local task files against the froze
 hashes without rewriting the recorded paths on disk.
 Use the same protocol throughout, one binary per client and one image per task.
 Each client has 240 seconds and ten responses, including its final answer.
-Timeouts, request caps and truncated responses count as failures. Missing trials
-leave a panel incomplete. Review missing required test results before scoring.
+Timeouts, request caps, truncated responses and malformed shell arguments count
+as failures with empty patches. These trials still require a verified replay,
+but new tests may not compile on the pristine base. Missing trials leave a panel
+incomplete. For completed submissions, review missing required tests before scoring.
 Only tasks passed by all four clients contribute to time and memory medians.
 Each of the three panels must independently lead the best competitor by at least
 one pass in 20 and use at most 80% of each competitor's median time and peak memory.
 
-The official `opa-rego-rule-profiling` tests pass even if `HasChanges` ignores
+For historical v2 replays only, `opa-rego-rule-profiling` passes even if `HasChanges` ignores
 changed rules when no rule was added or removed. After official grading, run this
 separate check for every official pass, with `trial` set to its run directory:
 
