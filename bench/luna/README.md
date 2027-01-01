@@ -27,6 +27,9 @@ When checking runs copied from another machine, pass `--tasks-root /path/to/deep
 to `holdout_report.py`. The report checks the local task files against the frozen
 hashes without rewriting the recorded paths on disk.
 Use the same protocol throughout, one binary per client and one image per task.
+All 60 prompts require branching from `main`. Before timing, each disposable
+checkout gets a local `main` at the pinned base if absent. A conflicting `main`
+stops the run before inference. The original branch stays checked out.
 Each client has 240 seconds and ten responses, including its final answer.
 Timeouts, request caps, truncated responses and malformed shell arguments count
 as failures with empty patches. These trials still require a verified replay,
