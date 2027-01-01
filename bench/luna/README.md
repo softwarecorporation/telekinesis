@@ -30,6 +30,19 @@ Only tasks passed by all four clients contribute to time and memory medians.
 Each of the three panels must independently lead the best competitor by at least
 one pass in 20 and use at most 80% of each competitor's median time and peak memory.
 
+The official `opa-rego-rule-profiling` tests pass even if `HasChanges` ignores
+changed rules when no rule was added or removed. After official grading, run this
+separate check for every official pass, with `trial` set to its run directory:
+
+```sh
+bash bench/luna/independent/check-opa.sh "$trial/model.patch" > "$trial/changed_only.log"
+```
+
+The check uses the cached, pinned amd64 image without networking. Exit 10 means
+the assertion failed. Other nonzero exits require investigation. The report
+checks the patch and test hashes, keeps official counts and medians unchanged,
+and withholds qualification if any official pass lacks a passing audit.
+
 From the repository root, run `python3 -B bench/luna/report.py` to recompute
 the tables from the public measurements without a key, Docker or API calls.
 The instructions below cover a new evaluation.

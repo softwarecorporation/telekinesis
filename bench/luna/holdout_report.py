@@ -13,6 +13,22 @@ from official_grade import required_tests, verified_trial
 from repo_preflight import MODEL, PLAN_MODELS
 
 CLIENTS = ('tk', 'codex', 'opencode', 'fx')
+OPA = 'opa-rego-rule-profiling'
+
+
+def changed_only(log, patch_sha256):
+    if not log.exists():
+        return None
+    test = Path(__file__).with_name('independent') / 'changed_only_test.go'
+    lines = log.read_text(errors='replace').splitlines()
+    if (len(lines) < 3 or not lines[0].startswith(patch_sha256 + '  ')
+            or not lines[1].startswith(sha256(test.read_bytes()).hexdigest() + '  ')):
+        raise ValueError(f'mismatched changed-only replay: {log}')
+    if lines[-1] == 'PASS' and any(line.startswith('--- PASS: TestChangedOnly ') for line in lines):
+        return True
+    if lines[-1] == 'CHANGED_ONLY_FAILED' and any(line.startswith('--- FAIL: TestChangedOnly ') for line in lines):
+        return False
+    raise ValueError(f'incomplete changed-only replay: {log}')
 
 
 def missing_tests(run, trial):
@@ -78,6 +94,8 @@ def verified_rows(root, panels, model=MODEL):
         row['passed'] = row['status'] == 'completed' and trial['verifier_result']['rewards']['reward'] == 1
         if row['passed'] is not reported:
             raise ValueError(f'grade mismatch: {result}')
+        if task == OPA and reported:
+            row['changed_only'] = changed_only(result.with_name('changed_only.log'), row['patch_sha256'])
         yield row
 
 
@@ -108,7 +126,14 @@ def summarize(panels, rows):
         lead = passes['tk'] - max(passes[c] for c in CLIENTS[1:])
         qualifies = len(set(tasks)) >= 20 and bool(shared) and 100 * lead >= 5 * len(tasks) and all(
             5 * values['tk'] <= 4 * values[c] for values in medians.values() for c in CLIENTS[1:])
-        reports.append(dict(passes=passes, shared=len(shared), medians=medians, qualifies=qualifies))
+        report = dict(passes=passes, shared=len(shared), medians=medians, qualifies=qualifies)
+        if OPA in tasks:
+            # Never let an official false positive benefit either side of the comparison.
+            audit = {c: by_pair[OPA, c].get('changed_only') for c in CLIENTS}
+            report['changed_only'] = audit
+            if any(by_pair[OPA, c]['passed'] and audit[c] is not True for c in CLIENTS):
+                report['qualifies'] = False
+        reports.append(report)
     return reports
 
 
