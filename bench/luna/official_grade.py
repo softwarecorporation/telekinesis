@@ -23,6 +23,18 @@ def pro_test_names(names):
     return set(names)
 
 
+def pro_test_statuses(required, tests):
+    # Jest and Mocha can emit several cases with the same display name.
+    observed = {}
+    for test in tests:
+        name = test['name']
+        if name in required and observed.setdefault(name, test['status']) != test['status']:
+            raise ValueError(f'conflicting results for required test: {name}')
+    if missing := required - observed.keys():
+        raise ValueError(f'{len(missing)} required tests not reported')
+    return observed
+
+
 def required_tests(trial, suite):
     config = json.loads((Path(trial['task_id']['path']) / 'tests/config.json').read_text())
     if suite == 'deep':
@@ -119,11 +131,12 @@ def verified_trial(run: Path, suite: str, task_name: str, patch: bytes, *, tasks
         raise RuntimeError(f'Raw reward differs from trial: {root}')
     if reward:
         required = required_tests(trial, suite)
-        status = 'passed' if suite == 'deep' else 'PASSED'
-        # DeepSWE emits one row per required test. Pro also reports unrelated tests.
         if suite == 'pro':
-            tests = [t for t in tests if t['name'] in required]
-        passed = {t['name'] for t in tests if t['status'] == status}
-        if not required or passed != required or len(tests) != len(required):
+            observed = pro_test_statuses(required, tests)
+            complete = all(status == 'PASSED' for status in observed.values())
+        else:
+            passed = {t['name'] for t in tests if t['status'] == 'passed'}
+            complete = passed == required and len(tests) == len(required)
+        if not required or not complete:
             raise RuntimeError(f'Pass without all required tests: {root}')
     return trial

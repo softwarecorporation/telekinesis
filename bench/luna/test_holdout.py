@@ -19,6 +19,11 @@ class ProTests(unittest.TestCase):
         pristine = dict(tests=[dict(name='bug', status='FAILED'), *reference['tests'][1:]])
         self.assertEqual(check_control(config, pristine, reference),
                          dict(failed_then_passed=1, already_passing=1, preserved=1))
+        self.assertEqual(check_control(config, dict(tests=pristine['tests'] * 2),
+                                       dict(tests=reference['tests'] * 4)),
+                         dict(failed_then_passed=1, already_passing=1, preserved=1))
+        with self.assertRaisesRegex(ValueError, 'conflicting'):
+            check_control(config, pristine, dict(tests=pristine['tests'][:1] + reference['tests']))
         for bad in [reference, dict(tests=pristine['tests'][1:]),
                     dict(tests=pristine['tests'] + reference['tests'][:1]),
                     dict(tests=[dict(name='bug', status='ERROR'), *reference['tests'][1:]]),

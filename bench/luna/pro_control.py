@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from official_grade import pro_test_names
+from official_grade import pro_test_names, pro_test_statuses
 from pro_holdout import MANIFEST_SHA
 
 
@@ -16,16 +16,7 @@ def check_control(config, pristine, reference):
         raise ValueError('expected separate, nonempty test groups')
     required = fixes | regressions
     for label, report in [('pristine', pristine), ('reference', reference)]:
-        observed = {}
-        for test in report['tests']:
-            name = test['name']
-            if name not in required:
-                continue
-            if name in observed:
-                raise ValueError(f'{label}: duplicate required test: {name}')
-            observed[name] = test['status']
-        if missing := required - observed.keys():
-            raise ValueError(f'{label}: {len(missing)} required tests not reported')
+        observed = pro_test_statuses(required, report['tests'])
         for name, status in observed.items():
             if status == 'PASSED' or (label == 'pristine' and name in fixes and status == 'FAILED'):
                 continue

@@ -112,8 +112,8 @@ python3 -B bench/luna/pro_control.py pro.json "$task" pristine/output.json refer
 
 The check requires at least one observed failure on the pristine checkout,
 all preservation tests passing on both checkouts and every required test passing
-on the reference. It reports how many intended failures already passed. Missing,
-duplicate, skipped or errored required tests need review. This checks the test
+on the reference. It counts repeated display names once when all rows agree.
+Conflicting, missing, skipped or errored required tests need review. This checks the test
 reports only; verify the image digest and clean starting commit separately.
 
 ## Reproduce the Luna comparison
