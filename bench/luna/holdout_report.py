@@ -42,7 +42,7 @@ def missing_tests(run, trial):
     return len(required_tests(trial, 'deep') - observed)
 
 
-def verified_rows(root, panels, model=MODEL):
+def verified_rows(root, panels, model=MODEL, *, tasks_root=None):
     tasks = {entry['task']: entry for panel in panels for entry in panel}
     builds, images, checksums = {}, {}, {}
     protocol = None
@@ -81,7 +81,7 @@ def verified_rows(root, panels, model=MODEL):
         if not re.fullmatch('deep-[a-z0-9_]+', job) or sha256(patch).hexdigest() != row['patch_sha256']:
             raise ValueError(f'invalid replay: {result}')
         run = result.parent / job
-        trial = verified_trial(run, 'deep', task, patch)
+        trial = verified_trial(run, 'deep', task, patch, tasks_root=tasks_root)
         checksum = trial['task_checksum']
         if not checksum or checksums.setdefault(task, checksum) != checksum:
             raise ValueError(f'inconsistent verifier: {task}')
@@ -141,11 +141,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
     parser.add_argument('runs', type=Path)
+    parser.add_argument('--tasks-root', type=Path, help='local DeepSWE tasks directory for transferred runs')
     parser.add_argument('--model', choices=PLAN_MODELS, default=MODEL)
     args = parser.parse_args()
     data = args.manifest.read_bytes()
     if sha256(data).hexdigest() != MANIFEST_SHA or not args.runs.is_dir():
         parser.error('expected the frozen manifest and a run directory')
     panels = json.loads(data)['panels']
-    reports = summarize(panels, verified_rows(args.runs, panels, args.model))
+    reports = summarize(panels, verified_rows(args.runs, panels, args.model, tasks_root=args.tasks_root))
     print(json.dumps([dict(model=args.model, **report) for report in reports], indent=2))

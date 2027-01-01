@@ -63,7 +63,7 @@ def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
     return bool(trial['verifier_result']['rewards']['reward'])
 
 
-def verified_trial(run: Path, suite: str, task_name: str, patch: bytes) -> dict:
+def verified_trial(run: Path, suite: str, task_name: str, patch: bytes, *, tasks_root: Path | None = None) -> dict:
     source = replay_source(run, suite, task_name)
     if source.read_bytes() != patch:
         raise RuntimeError(f'Replay source differs from generated patch: {run}')
@@ -78,6 +78,10 @@ def verified_trial(run: Path, suite: str, task_name: str, patch: bytes) -> dict:
     if (trial['exception_info'] is not None or not trial['finished_at']
             or trial['task_name'].split('/')[-1] != task_name):
         raise RuntimeError(f'Failed trial: {trial_path}')
+    if tasks_root is not None:
+        if suite != 'deep' or Path(trial['task_id']['path']).name != task_name:
+            raise ValueError(f'Unexpected task path: {trial_path}')
+        trial['task_id']['path'] = str(tasks_root / task_name)
     rewards = trial['verifier_result']['rewards']
     reward = rewards['reward']
     if type(reward) not in (int, float) or reward not in (0, 1):

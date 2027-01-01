@@ -22,6 +22,9 @@ stay fixed. This gives 60 distinct tasks across 59 repositories: panels one and
 three use different OPA tasks. Each panel still has 20 distinct repositories.
 Keep each campaign separate. Each `runs/<task>.<client>/` must contain `generation.json`,
 `result.json`, `model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
+When checking runs copied from another machine, pass `--tasks-root /path/to/deep-swe/tasks`
+to `holdout_report.py`. The report checks the local task files against the frozen
+hashes without rewriting the recorded paths on disk.
 Use the same protocol throughout, one binary per client and one image per task.
 Each client has 240 seconds and ten responses, including its final answer.
 Timeouts, request caps and truncated responses count as failures. Missing trials
