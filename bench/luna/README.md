@@ -87,6 +87,21 @@ the assertion failed. Other nonzero exits require investigation. The report
 checks the patch and test hashes, keeps official counts and medians unchanged,
 and withholds qualification if any official pass lacks a passing audit.
 
+### Separate SWE-bench Pro V2 selection
+
+Run `python3 -B bench/luna/pro_holdout.py pro.tar.gz pro.json` with the
+[pinned Pro archive](https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862).
+This offline command selects tasks only. It does not run clients or produce scores.
+
+Each panel has 20 distinct issues, four each from Element Web, Flipt, OpenLibrary,
+Navidrome and qutebrowser. The selector excludes the 12 prior Astra issues and
+OpenLibrary calibration, filters sensitive topics by keyword, and requires both
+regression tests and tests that should pass before and after the edit. It deals
+each repository's seeded order across the three panels without replacement.
+The frozen digest covers the prompts, task configuration and verifier files.
+Image tags still need immutable digests and offline pristine and reference checks
+before inference. Keep these panels separate from DeepSWE and the Astra results.
+
 ## Reproduce the Luna comparison
 
 The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).
