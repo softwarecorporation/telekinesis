@@ -93,10 +93,10 @@ Run `python3 -B bench/luna/pro_holdout.py pro.tar.gz pro.json` with the
 [pinned Pro archive](https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862).
 This offline command selects tasks only. It does not run clients or produce scores.
 
-Each panel has 20 distinct issues, four each from Element Web, Flipt, OpenLibrary,
-Navidrome and qutebrowser. The selector excludes the 12 prior Astra issues and
+Each panel has 20 distinct issues, four each from Element Web, Ansible, OpenLibrary,
+NodeBB and qutebrowser. The selector excludes the 12 prior Astra issues and
 OpenLibrary calibration, filters sensitive topics by keyword, and requires both
-regression tests and tests that should pass before and after the edit. It deals
+tests that the fix must turn green and separate tests that must stay green. It deals
 each repository's seeded order across the three panels without replacement.
 The frozen digest covers the prompts, task configuration and verifier files.
 Image tags still need immutable digests and offline pristine and reference checks

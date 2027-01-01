@@ -14,6 +14,15 @@ def replay_source(run, suite, task_name):
     return run / 'model.patch' if suite == 'deep' else run / 'reference' / task_name / 'agent/model.patch'
 
 
+def pro_test_names(names):
+    # Pro fixtures contain both lists and serialized Python lists of strings.
+    if isinstance(names, str):
+        names = ast.literal_eval(names)
+    if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
+        raise ValueError('expected a list of Pro test names')
+    return set(names)
+
+
 def required_tests(trial, suite):
     config = json.loads((Path(trial['task_id']['path']) / 'tests/config.json').read_text())
     if suite == 'deep':
@@ -21,12 +30,7 @@ def required_tests(trial, suite):
             raise RuntimeError('DeepSWE requires at least one fail-to-pass test')
         return {f'[{bucket}] {name.strip()}' for bucket in ('f2p', 'p2p')
                 for name in config[bucket + '_node_ids'] if name.strip()}
-    required = set()
-    for key in ('fail_to_pass', 'pass_to_pass'):
-        # Pro fixtures contain both lists and serialized lists of strings.
-        names = config[key]
-        required.update(ast.literal_eval(names) if isinstance(names, str) else names)
-    return required
+    return pro_test_names(config['fail_to_pass']) | pro_test_names(config['pass_to_pass'])
 
 
 def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:

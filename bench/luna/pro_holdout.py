@@ -8,13 +8,14 @@ import re
 import tarfile
 import tomllib
 
+from official_grade import pro_test_names
 from panel import PRO
 
 REV = '66f92766bba642462d4bbe5479e83f91f9211862'
-MANIFEST_SHA = '2dd253350d942d9ddac11366b64704fbd70f554a9c39f1dc0f9b69417afd5c77'
+MANIFEST_SHA = '36b2a5ec4a5a3f90ee89df2d8d036eabccd41a1f686011c022fdc0efb85ee04e'
 CALIBRATION = 'instance_internetarchive__openlibrary-00bec1e7c8f3272c469a58e1377df03f955ed478-v13642507b4fc1f8d234172bf8129942da2c2ca26'
-REPOS = ('element-hq__element-web', 'flipt-io__flipt', 'internetarchive__openlibrary',
-         'navidrome__navidrome', 'qutebrowser__qutebrowser')
+REPOS = ('element-hq__element-web', 'ansible__ansible', 'internetarchive__openlibrary',
+         'NodeBB__NodeBB', 'qutebrowser__qutebrowser')
 SEED = 'tk-pro-v2:1:'
 EXCLUDE = re.compile(r'auth|secur|password|credential|encrypt|decrypt|token|certificat|vulnerab|ssh|'
                      r'attack|exploit|malware|privilege|injection|session|permission|private key|'
@@ -43,7 +44,9 @@ def manifest(archive):
             files = tasks[task]
             prompt = files['instruction.md']
             tests = json.loads(files['tests/config.json'])
-            if EXCLUDE.search(prompt.decode()) or not tests['fail_to_pass'] or not tests['pass_to_pass']:
+            fixes = pro_test_names(tests['fail_to_pass'])
+            regressions = pro_test_names(tests['pass_to_pass'])
+            if EXCLUDE.search(prompt.decode()) or not fixes or not regressions or fixes & regressions:
                 continue
             config = tomllib.loads(files['task.toml'].decode())
             image = config['environment']['docker_image']

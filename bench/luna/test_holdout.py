@@ -1,6 +1,16 @@
 import unittest
 
 from holdout_report import CLIENTS, summarize
+from official_grade import pro_test_names
+
+
+class ProTests(unittest.TestCase):
+    def test_serialized_test_lists_match_native_lists(self):
+        for names in ([], ['suite::case[1]', 'other']):
+            self.assertEqual(pro_test_names(repr(names)), set(names))
+            self.assertEqual(pro_test_names(names), set(names))
+        with self.assertRaises(ValueError):
+            pro_test_names("[' ']")
 
 
 class PanelTests(unittest.TestCase):
