@@ -120,8 +120,10 @@ def verified_trial(run: Path, suite: str, task_name: str, patch: bytes, *, tasks
     if reward:
         required = required_tests(trial, suite)
         status = 'passed' if suite == 'deep' else 'PASSED'
-        passed = {t['name'] for t in tests if t['status'] == status}
         # DeepSWE emits one row per required test. Pro also reports unrelated tests.
-        if not required or not required <= passed or (suite == 'deep' and len(tests) != len(required)):
+        if suite == 'pro':
+            tests = [t for t in tests if t['name'] in required]
+        passed = {t['name'] for t in tests if t['status'] == status}
+        if not required or passed != required or len(tests) != len(required):
             raise RuntimeError(f'Pass without all required tests: {root}')
     return trial
