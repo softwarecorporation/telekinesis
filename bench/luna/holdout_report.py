@@ -10,8 +10,25 @@ from statistics import median
 
 from holdout import MANIFEST_SHA
 from official_grade import required_tests, verified_trial
+from repo_preflight import MODEL, PLAN_MODELS
 
 CLIENTS = ('tk', 'codex', 'opencode', 'fx')
+OPA = 'opa-rego-rule-profiling'
+
+
+def changed_only(log, patch_sha256):
+    if not log.exists():
+        return None
+    test = Path(__file__).with_name('independent') / 'changed_only_test.go'
+    lines = log.read_text(errors='replace').splitlines()
+    if (len(lines) < 3 or not lines[0].startswith(patch_sha256 + '  ')
+            or not lines[1].startswith(sha256(test.read_bytes()).hexdigest() + '  ')):
+        raise ValueError(f'mismatched changed-only replay: {log}')
+    if lines[-1] == 'PASS' and any(line.startswith('--- PASS: TestChangedOnly ') for line in lines):
+        return True
+    if lines[-1] == 'CHANGED_ONLY_FAILED' and any(line.startswith('--- FAIL: TestChangedOnly ') for line in lines):
+        return False
+    raise ValueError(f'incomplete changed-only replay: {log}')
 
 
 def missing_tests(run, trial):
@@ -25,7 +42,7 @@ def missing_tests(run, trial):
     return len(required_tests(trial, 'deep') - observed)
 
 
-def verified_rows(root, panels):
+def verified_rows(root, panels, model=MODEL, *, tasks_root=None):
     tasks = {entry['task']: entry for panel in panels for entry in panel}
     builds, images, checksums = {}, {}, {}
     protocol = None
@@ -38,7 +55,7 @@ def verified_rows(root, panels):
         if task not in tasks or client not in CLIENTS or result.parent.name != f'{task}.{client}':
             raise ValueError(f'unexpected trial: {result}')
         entry = tasks[task]
-        if (row['model'] != 'glm-5.3' or row['scripted'] is not False
+        if (row['model'] != model or row['scripted'] is not False
                 or row['base'] != entry['base'] or row['prompt'] != entry['hashes']['instruction.md']
                 or row['status'] not in ('completed', 'timeout', 'request_limit', 'output_limit')
                 or type(row['requests']) is not int or not 1 <= row['requests'] <= 10
@@ -64,7 +81,7 @@ def verified_rows(root, panels):
         if not re.fullmatch('deep-[a-z0-9_]+', job) or sha256(patch).hexdigest() != row['patch_sha256']:
             raise ValueError(f'invalid replay: {result}')
         run = result.parent / job
-        trial = verified_trial(run, 'deep', task, patch)
+        trial = verified_trial(run, 'deep', task, patch, tasks_root=tasks_root)
         checksum = trial['task_checksum']
         if not checksum or checksums.setdefault(task, checksum) != checksum:
             raise ValueError(f'inconsistent verifier: {task}')
@@ -77,6 +94,8 @@ def verified_rows(root, panels):
         row['passed'] = row['status'] == 'completed' and trial['verifier_result']['rewards']['reward'] == 1
         if row['passed'] is not reported:
             raise ValueError(f'grade mismatch: {result}')
+        if task == OPA and reported:
+            row['changed_only'] = changed_only(result.with_name('changed_only.log'), row['patch_sha256'])
         yield row
 
 
@@ -107,7 +126,14 @@ def summarize(panels, rows):
         lead = passes['tk'] - max(passes[c] for c in CLIENTS[1:])
         qualifies = len(set(tasks)) >= 20 and bool(shared) and 100 * lead >= 5 * len(tasks) and all(
             5 * values['tk'] <= 4 * values[c] for values in medians.values() for c in CLIENTS[1:])
-        reports.append(dict(passes=passes, shared=len(shared), medians=medians, qualifies=qualifies))
+        report = dict(passes=passes, shared=len(shared), medians=medians, qualifies=qualifies)
+        if OPA in tasks:
+            # Never let an official false positive benefit either side of the comparison.
+            audit = {c: by_pair[OPA, c].get('changed_only') for c in CLIENTS}
+            report['changed_only'] = audit
+            if any(by_pair[OPA, c]['passed'] and audit[c] is not True for c in CLIENTS):
+                report['qualifies'] = False
+        reports.append(report)
     return reports
 
 
@@ -115,9 +141,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
     parser.add_argument('runs', type=Path)
+    parser.add_argument('--tasks-root', type=Path, help='local DeepSWE tasks directory for transferred runs')
+    parser.add_argument('--model', choices=PLAN_MODELS, default=MODEL)
     args = parser.parse_args()
     data = args.manifest.read_bytes()
     if sha256(data).hexdigest() != MANIFEST_SHA or not args.runs.is_dir():
         parser.error('expected the frozen manifest and a run directory')
     panels = json.loads(data)['panels']
-    print(json.dumps(summarize(panels, verified_rows(args.runs, panels)), indent=2))
+    reports = summarize(panels, verified_rows(args.runs, panels, args.model, tasks_root=args.tasks_root))
+    print(json.dumps([dict(model=args.model, **report) for report in reports], indent=2))

@@ -9,7 +9,7 @@ import subprocess as sp
 import tomllib
 
 from repo_calibration import Calibration
-from repo_preflight import SHELL, trial
+from repo_preflight import MODEL, PLAN_MODELS, SHELL, trial
 from official_grade import grade
 
 
@@ -49,12 +49,16 @@ class Repository:
         self.image = sp.check_output(['docker', 'image', 'inspect', '-f', '{{.Id}}', tag],
                                      text=True, timeout=10).strip()
         self.options = ['--platform=linux/amd64', '--pids-limit=512', f"--cpus={env['cpus']}",
-                        f"--memory={env['memory_mb']}m", f"--memory-swap={env['memory_mb']}m",
-                        '--mount', f'type=bind,src={lib},dst=/lib/aarch64-linux-gnu,readonly', self.image]
+                        f"--memory={env['memory_mb']}m", f"--memory-swap={env['memory_mb']}m"]
+        self.arm_runtime = any(lib.iterdir())
+        if self.arm_runtime:
+            self.options.extend(['--mount', f'type=bind,src={lib},dst=/lib/aarch64-linux-gnu,readonly'])
+        self.options.append(self.image)
 
     def prepare(self, execute):
-        sp.run([*execute, 'ln', '-s', '/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1',
-                '/lib/ld-linux-aarch64.so.1'], check=True, timeout=10)
+        if self.arm_runtime:
+            sp.run([*execute, 'ln', '-s', '/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1',
+                    '/lib/ld-linux-aarch64.so.1'], check=True, timeout=10)
         head = sp.check_output([*execute, 'git', 'rev-parse', 'HEAD'], text=True, timeout=10).strip()
         if head != self.base or sp.check_output([*execute, 'git', 'status', '--porcelain'], timeout=30):
             raise ValueError('unexpected repository base or dirty starting tree')
@@ -70,7 +74,7 @@ class Repository:
                     prompt=digest(self.task / 'instruction.md'), patch_sha256=digest(patch))
 
 
-def quartet(task, clients, lib, runs, manifest, phase='both'):
+def quartet(task, clients, lib, runs, manifest, phase='both', model=MODEL):
     if manifest is None and phase != 'both':
         raise ValueError('split phases require the frozen manifest')
     key = None
@@ -113,7 +117,7 @@ def quartet(task, clients, lib, runs, manifest, phase='both'):
             raise ValueError(f'task image changed: {name}')
 
     def validate(folder, row):
-        if (row['scripted'] is not scripted or row['protocol'] != protocol.hexdigest()
+        if (row['scripted'] is not scripted or row['protocol'] != protocol.hexdigest() or row['model'] != model
                 or row['client'] not in binaries or row['binary'] != binaries[row['client']]
                 or folder.name != f"{row['task']}.{row['client']}"
                 or row['patch_sha256'] != digest(folder / 'model.patch')):
@@ -148,12 +152,12 @@ def quartet(task, clients, lib, runs, manifest, phase='both'):
         else:
             repo = Repository(task, lib, folder)
             check_image(task.name, repo.image.removeprefix('sha256:'))
-            run = Calibration(key) if key else Probe()
+            run = Calibration(key, model) if key else Probe()
             if key:
                 run.prompt = (task / 'instruction.md').read_text()
             # An interrupted generation must be investigated, never silently retried.
             (folder / 'started').touch(exist_ok=False)
-            row = trial(client, clients, run, repository=repo)
+            row = trial(client, clients, run, repository=repo, model=model)
             row.update(protocol=protocol.hexdigest(), scripted=scripted)
             if key:
                 row['turns'] = run.turns
@@ -190,7 +194,8 @@ if __name__ == '__main__':
     for name in ('task', 'clients', 'lib', 'runs'):
         parser.add_argument(name, type=Path)
     parser.add_argument('--live-manifest', type=Path, help='use up to 40 Coding Plan requests')
+    parser.add_argument('--model', choices=PLAN_MODELS, default=MODEL)
     parser.add_argument('--phase', choices=('generate', 'grade', 'both'), default='both')
     args = parser.parse_args()
     quartet(args.task.resolve(strict=True), args.clients.resolve(strict=True), args.lib.resolve(strict=True),
-            args.runs.resolve(), args.live_manifest, args.phase)
+            args.runs.resolve(), args.live_manifest, args.phase, args.model)

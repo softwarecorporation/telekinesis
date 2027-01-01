@@ -13,6 +13,23 @@ class PanelTests(unittest.TestCase):
     def report(self):
         return summarize([self.panel], self.rows)[0]
 
+    def test_changed_only_audit_cannot_create_or_hide_an_accuracy_lead(self):
+        task = 'opa-rego-rule-profiling'
+        self.panel[0]['task'] = task
+        for row in self.rows[:4]:
+            row['task'] = task
+        self.assertFalse(self.report()['qualifies'])
+        for row in self.rows[:4]:
+            row['changed_only'] = True
+        self.assertTrue(self.report()['qualifies'])
+        for row in self.rows[:4]:
+            row['changed_only'] = False
+            report = self.report()
+            self.assertFalse(report['qualifies'])
+            self.assertEqual(report['passes'], dict(tk=20, codex=19, opencode=19, fx=19))
+            self.assertIs(report['changed_only'][row['client']], False)
+            row['changed_only'] = True
+
     def test_inclusive_boundaries_and_strongest_competitor(self):
         self.assertTrue(self.report()['qualifies'])
         for field, value in [('wall_s', 9.99), ('peak_bytes', 99)]:

@@ -2,7 +2,7 @@
 
 For the separate GPT-6.3 Astra runs with upstream DeepSWE and SWE-bench Pro V2 verifiers, see [the Astra protocol](ASTRA.md).
 
-### GLM-5.3 held-out repository panels
+### Per-model GLM held-out repository panels
 
 Use Python 3.11+ with the [pinned hub index](https://huggingface.co/spaces/harness-hub/harness-leaderboard/raw/62314e1806886cf53a2277c5b976911b95e71eef/hlb/data/benchmarks.json)
 and [DeepSWE archive](https://codeload.github.com/datacurve-ai/deep-swe/tar.gz/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea).
@@ -22,6 +22,9 @@ stay fixed. This gives 60 distinct tasks across 59 repositories: panels one and
 three use different OPA tasks. Each panel still has 20 distinct repositories.
 Keep each campaign separate. Each `runs/<task>.<client>/` must contain `generation.json`,
 `result.json`, `model.patch` and the accepted DeepSWE replay from `official_grade.grade`.
+When checking runs copied from another machine, pass `--tasks-root /path/to/deep-swe/tasks`
+to `holdout_report.py`. The report checks the local task files against the frozen
+hashes without rewriting the recorded paths on disk.
 Use the same protocol throughout, one binary per client and one image per task.
 Each client has 240 seconds and ten responses, including its final answer.
 Timeouts, request caps and truncated responses count as failures. Missing trials
@@ -29,6 +32,19 @@ leave a panel incomplete. Review missing required test results before scoring.
 Only tasks passed by all four clients contribute to time and memory medians.
 Each of the three panels must independently lead the best competitor by at least
 one pass in 20 and use at most 80% of each competitor's median time and peak memory.
+
+The official `opa-rego-rule-profiling` tests pass even if `HasChanges` ignores
+changed rules when no rule was added or removed. After official grading, run this
+separate check for every official pass, with `trial` set to its run directory:
+
+```sh
+bash bench/luna/independent/check-opa.sh "$trial/model.patch" > "$trial/changed_only.log"
+```
+
+The check uses the cached, pinned amd64 image without networking. Exit 10 means
+the assertion failed. Other nonzero exits require investigation. The report
+checks the patch and test hashes, keeps official counts and medians unchanged,
+and withholds qualification if any official pass lacks a passing audit.
 
 From the repository root, run `python3 -B bench/luna/report.py` to recompute
 the tables from the public measurements without a key, Docker or API calls.
@@ -387,8 +403,15 @@ model access, grading correctness, or live budget sufficiency.
 ### Coding Plan runs in DeepSWE images
 
 With the task image and `tk-luna-base` already cached, run the offline transport
-check in a disposable task. Supply separate directories for the four ARM64
-clients (including `codex-code-mode-host`) and the ARM64 runtime libraries.
+check in a disposable task. Supply the four clients (including `codex-code-mode-host`)
+in `CLIENTS`. Use an empty `LIB` directory for native Linux amd64 clients or
+put the ARM64 runtime libraries there for ARM64 clients.
+
+Pass the same `--model` (default `glm-5.3`) to preflight, calibration, generation,
+grading and `holdout_report.py`. Use a separate run directory for each model,
+architecture and set of builds. The model list reflects the Coding Plan catalog,
+not guaranteed access. Never pool models or compare these shell-only scores
+with runs that expose native editing tools.
 
 ```sh
 python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB PROBES
@@ -402,7 +425,7 @@ empty and reference controls. Never use the probe directory for scores.
 python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB RUNS --live-manifest manifest.json
 ```
 
-One invocation rotates the starting client by task and allows up to ten GLM-5.3
+One invocation rotates the starting client by task and allows up to ten model
 responses and 240 seconds per client. These are constrained shell-only runs.
 The bridge forwards only the first shell call per response for every client.
 It counts all response tokens and records discarded calls as `extra_calls` in

@@ -14,6 +14,9 @@ from clients import command
 from meter import chat_reply
 
 MODEL = 'glm-5.3'
+PLAN_MODELS = ('glm-4.5', 'glm-4.5-air', 'glm-4.6', 'glm-4.7', 'glm-5', 'glm-5-turbo',
+               'glm-5.1', 'glm-5.2', MODEL, 'glm-5.3-flash', 'glm-5.3-flashx',
+               'glm-5.3-flashx-legal', 'glm-5.4')
 BASE = 'http://127.0.0.1:8181/v1'
 IMAGE = 'tk-luna-base'
 PROMPT = 'Read input.txt and save its first word in output.txt with a final newline. Commit the change.'
@@ -43,9 +46,9 @@ def response_events(response):
     return 'text/event-stream', ''.join(f'data: {json.dumps(event)}\n\n' for event in events).encode()
 
 
-def reply(client, path, body, turn, marker, calibration=None):
+def reply(client, path, body, turn, marker, calibration=None, *, model=MODEL):
     codex = client == 'codex'
-    if path != ('/v1/responses' if codex else '/v1/chat/completions') or body['model'] != MODEL:
+    if path != ('/v1/responses' if codex else '/v1/chat/completions') or body['model'] != model:
         raise ValueError('unexpected endpoint or model')
     tools = {tool.get('function', tool).get('name') for tool in body['tools']}
     messages = body['input' if codex else 'messages']
@@ -86,21 +89,21 @@ def reply(client, path, body, turn, marker, calibration=None):
                     content=[dict(type='output_text', text=calibration.answer if calibration else 'Done.',
                                   annotations=[])])
     incoming, outgoing = calibration.usage[-1] if calibration else (1, 1)
-    response = dict(id=f'resp_{turn}', model=MODEL, created_at=int(time.time()), status='completed',
+    response = dict(id=f'resp_{turn}', model=model, created_at=int(time.time()), status='completed',
                     output=[item], usage=dict(input_tokens=incoming, output_tokens=outgoing,
                                              total_tokens=incoming + outgoing))
     return response_events(response) if codex else chat_reply(response, body['stream'])
 
 
-def trial(client, root, calibration=None, *, repository=None):
+def trial(client, root, calibration=None, *, repository=None, model=MODEL):
     marker = secrets.token_hex(8)
     token = secrets.token_hex(32)
     prompt = calibration.prompt if calibration else PROMPT
     if client == 'tk':
-        argv = ['/opt/clients/tk', 'exec', '--provider', 'openai', '--model', MODEL, '--json', prompt]
+        argv = ['/opt/clients/tk', 'exec', '--provider', 'openai', '--model', model, '--json', prompt]
         env = dict(HOME='/tmp/agent', OPENAI_BASE_URL=BASE, OPENAI_API_KEY=token)
     else:
-        argv, env = command(client, BASE, token, prompt, MODEL)
+        argv, env = command(client, BASE, token, prompt, model)
     flags = [arg for key, value in env.items() for arg in ('-e', f'{key}={value}')]
     mounts = []
     binaries = [client, 'codex-code-mode-host'] if client == 'codex' else [client]
@@ -140,7 +143,7 @@ def trial(client, root, calibration=None, *, repository=None):
                        check=True, timeout=10)
             sp.run([*execute, 'sh', '-ec', 'git add . && git commit -qm base'], check=True, timeout=10)
         with sp.Popen([*docker, '-i', '--name', side, '--network=container:' + agent, IMAGE,
-                       'python3', '-uc', bridge, MODEL], stdin=sp.PIPE, stdout=sp.PIPE,
+                       'python3', '-uc', bridge, model], stdin=sp.PIPE, stdout=sp.PIPE,
                       stderr=sp.DEVNULL) as proc, selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             try:
@@ -179,7 +182,7 @@ def trial(client, root, calibration=None, *, repository=None):
                                 status = 'timeout'
                                 break
                             try:
-                                mime, data = reply(client, path, body, turn, marker, calibration)
+                                mime, data = reply(client, path, body, turn, marker, calibration, model=model)
                             except OutputLimit:
                                 status = 'output_limit'
                                 break
@@ -211,11 +214,11 @@ def trial(client, root, calibration=None, *, repository=None):
         with (root / client).open('rb') as binary:
             sha = hashlib.file_digest(binary, 'sha256').hexdigest()
         if repository:
-            return dict(client=client, binary=sha, model=MODEL, scripted=False, requests=len(calibration.usage),
+            return dict(client=client, binary=sha, model=model, scripted=False, requests=len(calibration.usage),
                         status=status, wall_s=elapsed, peak_bytes=peak, usage=calibration.usage,
                         **repository.capture(execute, status))
         if calibration:
-            return dict(client=client, binary=sha, model=MODEL, scripted=False, requests=turn + 1,
+            return dict(client=client, binary=sha, model=model, scripted=False, requests=turn + 1,
                         status=status, wall_s=elapsed, peak_bytes=peak,
                         passed=status == 'completed' and calibration.grade(execute),
                         usage=calibration.usage)
@@ -227,7 +230,7 @@ def trial(client, root, calibration=None, *, repository=None):
             raise ValueError('changed input')
         if sp.check_output([*execute, 'git', 'status', '--porcelain']):
             raise ValueError('dirty worktree')
-        return dict(client=client, binary=sha, scripted=True, requests=3, wall_s=elapsed, peak_bytes=peak)
+        return dict(client=client, binary=sha, model=model, scripted=True, requests=3, wall_s=elapsed, peak_bytes=peak)
     finally:
         sp.run(['docker', 'rm', '-f', agent], stdout=sp.DEVNULL, timeout=10)
 
@@ -235,6 +238,7 @@ def trial(client, root, calibration=None, *, repository=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('clients', type=Path)
+    parser.add_argument('--model', choices=PLAN_MODELS, default=MODEL)
     args = parser.parse_args()
     for name in SHELL:
-        print(json.dumps(trial(name, args.clients.resolve(strict=True))), flush=True)
+        print(json.dumps(trial(name, args.clients.resolve(strict=True), model=args.model)), flush=True)
