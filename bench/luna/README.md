@@ -1,8 +1,43 @@
-# Reproduce the Luna CLI comparison
+# CLI benchmarks
 
-For the separate GPT-6.3 Astra runs with upstream DeepSWE and SWE-bench Pro V2 verifiers, see [the Astra protocol](ASTRA.md).
+Compare clients only within a model, task set and request budget. The
+[Astra evaluation](ASTRA.md) used upstream repository verifiers. The
+[HumanEval pilot](../comparison/README.md) tested single Python functions.
 
-### Per-model GLM held-out repository panels
+## Historical results with GPT-6 Luna
+
+All nine configurations ran the same 16 local exercises five times. Only four
+also ran the six terminal and two repository tasks. Each cell counts verifier
+passes over attempts. A dash means the client did not run that group.
+
+| CLI | Local | Terminal | DeepSWE | Mean local time¹ | Mean local peak memory² |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tk 0.6.31 | 71/80 | 2/30 | 0/10 | 22.89 s | 10.25 MiB |
+| [tk 0.6.32 candidate](https://github.com/softwarecorporation/telekinesis/commit/ff7611ee7109a1ec6e5c9dbd9309eda62c783c69) | 76/80 | 3/30 | 0/10 | 10.76 s | 10.44 MiB |
+| Pikachu | 74/80 | 4/30 | 0/10 | 10.68 s | 16.61 MiB |
+| Crush | 76/80 | 0/30 | 0/10 | 13.98 s | 43.96 MiB |
+| Codex | 62/80 | – | – | 7.95 s | 83.86 MiB |
+| FX | 75/80 | – | – | 12.46 s | 14.65 MiB |
+| Oh My Pi | 73/80 | – | – | 14.21 s | 436.78 MiB |
+| OpenCode | 66/80 | – | – | 14.12 s | 315.05 MiB |
+| Pi | 53/80 | – | – | 8.72 s | 88.21 MiB |
+
+¹ Time includes inference and tools on the 41 local task and round pairs where
+all nine passed and exited cleanly before the deadline. ² Memory covers the
+agent container and its children on all 80 local attempts, including failures.
+
+The candidate passed 79 of 120 attempts across all three groups. Nine of its
+ten DeepSWE attempts had no committed changes. Both tk builds also submitted
+empty patches on ten additional repository tasks each, with no passes.
+These Linux ARM64 runs used adapted graders and a 50-request limit. They do
+not measure the current release or establish a winner on other models.
+
+Run `python3 -B bench/luna/report.py` from the repository root to inspect the
+[900 trial records](results.jsonl) offline. The local results in the full
+suite are the same observations as in the nine-client comparison. Count them
+only once.
+
+## Per-model GLM held-out repository panels
 
 Use Python 3.11+ with the [pinned hub index](https://huggingface.co/spaces/harness-hub/harness-leaderboard/raw/62314e1806886cf53a2277c5b976911b95e71eef/hlb/data/benchmarks.json)
 and [DeepSWE archive](https://codeload.github.com/datacurve-ai/deep-swe/tar.gz/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea).
@@ -52,9 +87,7 @@ the assertion failed. Other nonzero exits require investigation. The report
 checks the patch and test hashes, keeps official counts and medians unchanged,
 and withholds qualification if any official pass lacks a passing audit.
 
-From the repository root, run `python3 -B bench/luna/report.py` to recompute
-the tables from the public measurements without a key, Docker or API calls.
-The instructions below cover a new evaluation.
+## Reproduce the Luna comparison
 
 The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).
 This comparison uses `gpt-6-luna` through OpenAI, with reasoning effort forced to
