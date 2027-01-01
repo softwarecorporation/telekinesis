@@ -27,6 +27,10 @@ class OutputLimit(Exception):
     """A plan response exhausted its token allowance before completing."""
 
 
+class InvalidCall(Exception):
+    """A billed model response supplied unusable shell arguments."""
+
+
 def response_events(response):
     item, = response['output']
     added = dict(item, status='in_progress')
@@ -185,6 +189,9 @@ def trial(client, root, calibration=None, *, repository=None, model=MODEL):
                                 mime, data = reply(client, path, body, turn, marker, calibration, model=model)
                             except OutputLimit:
                                 status = 'output_limit'
+                                break
+                            except InvalidCall:
+                                status = 'invalid_call'
                                 break
                             if repository and time.monotonic() >= deadline:
                                 status = 'timeout'

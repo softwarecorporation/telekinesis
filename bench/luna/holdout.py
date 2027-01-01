@@ -10,7 +10,7 @@ import tomllib
 from deep import HUB, REV
 
 SEED = 'tk-glm-v1:'
-MANIFEST_SHA = '1a08566356281de45e49d10d65203995ece171fd7ec1dd5e412a374c2b907f7b'
+MANIFEST_SHA = '386ad32f8d1589d7bcdb981edd604a57a9c155a5c548f05f0b7e356afa0aadae'
 PRIOR = '''adaptix-name-mapping-aliases aiomonitor-task-snapshots-diff
 arktype-json-schema-refs-dependencies awilix-async-container-initialization
 cattrs-partial-structuring-recovery clack-async-autocomplete-options
@@ -53,12 +53,17 @@ def manifest(hub, archive):
                 repos[repo] = row
     rows = sorted(repos.values(), key=lambda row: row['language'])
     panels = [rows[i::3] for i in range(3)]
-    # Replace the interrupted pilot after dealing, preserving every other slot.
-    pilot = panels[0][0]
+    # Replace interrupted trials after dealing, preserving every other slot.
     occupied = {row['repo'].lower().removesuffix('.git') for row in panels[0]}
-    panels[0][0] = next(row for repo, row in reserves
-                        if repo not in occupied and row['language'] == pilot['language'])
-    data = dict(rev=REV, hub=HUB, seed=SEED, excluded_prior=sorted([*PRIOR, pilot['task']]),
+    interrupted = ['participle-grammar-conflict-analysis', 'opa-rego-rule-profiling']
+    for task in interrupted:
+        pilot = panels[0][0]
+        if pilot['task'] != task:
+            raise ValueError('unexpected interrupted task')
+        repo, panels[0][0] = next((repo, row) for repo, row in reserves
+                                  if repo not in occupied and row['language'] == pilot['language'])
+        occupied.add(repo)
+    data = dict(rev=REV, hub=HUB, seed=SEED, excluded_prior=sorted([*PRIOR, *interrupted]),
                 excluded_prefixes=EXCLUDED, panels=panels)
     encoded = json.dumps(data, sort_keys=True, indent=2).encode()
     if sha256(encoded).hexdigest() != MANIFEST_SHA:

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from repo_calibration import Calibration, NoRedirect
 from repo_generation import quartet
-from repo_preflight import OutputLimit, reply
+from repo_preflight import InvalidCall, OutputLimit, reply
 
 
 class CalibrationTests(unittest.TestCase):
@@ -159,6 +159,21 @@ class CalibrationTests(unittest.TestCase):
             run.next_command('tk', {'messages': []})
         self.assertEqual(run.usage, [[700, 2048]])
         self.assertFalse(run.finished)
+
+    @patch('repo_calibration.build_opener')
+    def test_malformed_shell_arguments_count_without_dispatch(self, opener):
+        response = opener.return_value.open.return_value.__enter__.return_value
+        for arguments in ('{"command": "git add', '[]', '{}', '{"command":null}', '{"command":"  "}'):
+            with self.subTest(arguments=arguments):
+                run = Calibration('local-test-key')
+                response.read.return_value = json.dumps(dict(
+                    model=run.model, usage=dict(prompt_tokens=700, completion_tokens=123),
+                    choices=[dict(finish_reason='tool_calls', message=dict(tool_calls=[
+                        dict(function=dict(name='shell', arguments=arguments))]))])).encode()
+                with self.assertRaises(InvalidCall):
+                    run.next_command('codex', {'input': []})
+                self.assertEqual(run.usage, [[700, 123]])
+                self.assertNotIn('command_id', run.turns[0])
 
     @patch('repo_calibration.build_opener')
     def test_no_fallback_on_plan_failure(self, opener):

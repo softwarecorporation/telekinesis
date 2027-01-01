@@ -62,6 +62,12 @@ class Repository:
         head = sp.check_output([*execute, 'git', 'rev-parse', 'HEAD'], text=True, timeout=10).strip()
         if head != self.base or sp.check_output([*execute, 'git', 'status', '--porcelain'], timeout=30):
             raise ValueError('unexpected repository base or dirty starting tree')
+        main = sp.check_output([*execute, 'git', 'branch', '--list', '--format=%(objectname)', 'main'],
+                               text=True, timeout=10).strip()
+        if not main:
+            sp.run([*execute, 'git', 'branch', 'main', self.base], check=True, timeout=10)
+        elif main != self.base:
+            raise ValueError('main differs from the pinned repository base')
 
     def capture(self, execute, status):
         patch = self.folder / 'model.patch'
