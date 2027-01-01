@@ -111,6 +111,12 @@ seeded order after the original 12: `ecfd1736` and `fad4a40a`, respectively.
 Each replacement records the original ID in `replaces`. The other 58 slots stay
 unchanged. Never replace a task based on a model result.
 
+Use `--panel-two` instead to keep those replacements and apply three more.
+Pristine Element `fe14847b` and NodeBB `04998908` omitted 25 and 6 required
+tests respectively. NodeBB `76c6e302` failed a preservation test. In that order,
+their replacements are `8f3c8b35`, `84dfda59` and `70b4a0e2`. The selector skips
+Element reserve `27139ca6` because its pristine report omitted three tests.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows:
 
