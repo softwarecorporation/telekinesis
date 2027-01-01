@@ -23,7 +23,7 @@ docker run --pull=never --platform linux/amd64 --rm --network none --cpus=2 --me
     cat /tmp/check.log
     if test "$rc" = 0 && grep -q "^--- PASS: TestChangedOnly " /tmp/check.log; then exit 0; fi
     if test "$rc" = 1 && grep -q "^--- FAIL: TestChangedOnly " /tmp/check.log && grep -Fq "HasChanges returned false with Changed populated" /tmp/check.log; then exit 10; fi
-    test "$rc" = 1 && exit 12
+    case $rc in 1|124) exit 12;; esac
     exit 20
   '
 case $? in
