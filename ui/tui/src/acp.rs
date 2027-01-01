@@ -164,22 +164,21 @@ impl AcpHost {
         }
         match result {
             Ok(()) => {
-                let (content, message_count) = {
-                    let msgs = agent.messages.read();
-                    let content = msgs
-                        .iter()
-                        .rev()
-                        .find(|m| m.role == Role::Assistant)
-                        .map(|m| m.content.clone())
-                        .unwrap_or_default();
-                    (content, msgs.len())
+                // rx4 can return Ok after a tool round without a final answer.
+                let msgs = agent.messages.read();
+                let Some(answer) = msgs.last().filter(|m| {
+                    m.role == Role::Assistant
+                        && m.tool_calls.is_empty()
+                        && !m.content.trim().is_empty()
+                }) else {
+                    return error_response(id, -32000, "incomplete turn: no final response");
                 };
                 ok_response(
                     id,
                     json!({
                         "sessionId": sid,
-                        "content": content,
-                        "messageCount": message_count,
+                        "content": answer.content,
+                        "messageCount": msgs.len(),
                     }),
                 )
             }
@@ -570,6 +569,18 @@ mod tests {
             if messages.last().is_some_and(|m| m.content == "wait") {
                 return Ok(Box::new(futures::stream::pending()));
             }
+            if messages.last().is_some_and(|m| m.content == "inspect") {
+                use rx4::provider::StreamEvent;
+                return Ok(Box::new(futures::stream::iter([
+                    Ok(StreamEvent::Delta("Checking now".into())),
+                    Ok(StreamEvent::ToolCall(rx4::agent::ToolCall {
+                        id: "lookup".into(),
+                        name: "read".into(),
+                        arguments: "{}".into(),
+                    })),
+                    Ok(StreamEvent::Done),
+                ])));
+            }
             Ok(Box::new(futures::stream::iter([
                 Ok(rx4::provider::StreamEvent::Delta("ok".into())),
                 Ok(rx4::provider::StreamEvent::Done),
@@ -625,6 +636,18 @@ mod tests {
         let response: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(response["id"], 2);
         assert_eq!(response["error"]["code"], -32002);
+    }
+
+    #[tokio::test]
+    async fn tool_limit_does_not_return_progress_as_a_final_answer() {
+        let host = scripted_host();
+        let sid = new_session(&host, 1).await;
+        let agent = host.sessions.lock()[&sid].agent.clone();
+        agent.lock().await.max_tool_iterations = 1;
+        let response = prompt(&host, 2, &sid, "inspect").await;
+        assert_eq!(response["error"]["code"], -32000, "{response}");
+        let next = prompt(&host, 3, &sid, "continue").await;
+        assert_eq!(next["result"]["content"], "ok");
     }
 
     #[tokio::test]
