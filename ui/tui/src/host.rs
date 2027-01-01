@@ -144,6 +144,7 @@ pub fn apply_scope(agent: &mut Agent, scope: Scope) {
     let base =
         crate::memory::inject_pager(include_str!("../SYSTEM_PROMPT.md"), &agent.workspace_root);
     agent.set_system_prompt(mode::compose_prompt(Some(&base), &profile));
+    agent.load_project_context();
     let prewalk = session_prewalk(&agent.model);
     apply_prewalk_model(agent, &prewalk.lock());
     install_host_hooks(agent, scope, prewalk);
@@ -208,7 +209,6 @@ pub(crate) fn build_session(
     agent.set_progressive_mcp(cfg!(feature = "mcp"));
     subagent_manager.lock().set_tools(agent.tools.clone());
     agent.set_workspace_root(workspace);
-    agent.load_project_context();
     // Engine-owned todo state: the model's task list is the engine's, not the
     // legacy per-workspace side store, so `/todo` and the status block show it
     // and a completion has to survive the confidence gate.
@@ -335,10 +335,11 @@ mod tests {
     }
 
     #[test]
-    fn build_agent_injects_memory_one_pager() {
+    fn session_keeps_project_instructions_and_memory_across_scopes() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("MEMORY.md"), "Prefers short plans.").unwrap();
-        let (agent, _) = build_agent(
+        std::fs::write(dir.path().join("AGENTS.md"), "Run make verify.").unwrap();
+        let (mut agent, _) = build_agent(
             None,
             "test-model",
             "high",
@@ -346,9 +347,17 @@ mod tests {
             ModelRegistry::new(),
             &[],
         );
-        let prompt = agent.system_prompt.as_deref().unwrap_or("");
-        assert!(prompt.contains("<memory_one_pager>"));
-        assert!(prompt.contains("Prefers short plans."));
-        assert!(prompt.contains("Generated at"));
+        for scope in [Scope::Coding, Scope::Plan, Scope::Coding] {
+            if agent.scope != scope {
+                apply_scope(&mut agent, scope);
+            }
+            let prompt = agent.system_prompt.as_deref().unwrap();
+            assert_eq!(prompt.matches("Run make verify.").count(), 1);
+            assert_eq!(prompt.matches("<memory_one_pager>").count(), 1);
+            assert!(prompt.contains("Prefers short plans."));
+            assert!(prompt.contains("Generated at"));
+            assert_eq!(prompt.matches("# Scope: ").count(), 1);
+            assert!(prompt.contains(&format!("# Scope: {}", scope.name())));
+        }
     }
 }
