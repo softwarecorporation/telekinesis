@@ -9,14 +9,20 @@ use crate::providers::{ZAI_DEFAULT_MODEL, ZAI_MODELS};
 
 pub(crate) mod roles;
 
+#[derive(Default)]
+pub(crate) struct ExecListing {
+    models: ModelRegistry,
+    live_roles: HashMap<String, Option<roles::Roles>>,
+}
+
 // The router and exec can use different runtimes, but they belong to the
 // same CLI invocation. Never share an account listing across invocations.
 tokio::task_local! {
-    pub(crate) static EXEC_LISTING: std::cell::RefCell<ModelRegistry>;
+    pub(crate) static EXEC_LISTING: std::cell::RefCell<ExecListing>;
 }
 
 fn remember_discovered(info: ModelInfo) -> ModelInfo {
-    let _ = EXEC_LISTING.try_with(|listing| listing.borrow_mut().register(info.clone()));
+    let _ = EXEC_LISTING.try_with(|listing| listing.borrow_mut().models.register(info.clone()));
     info
 }
 
@@ -255,9 +261,16 @@ pub(crate) fn host_model_info(provider: &str, id: &str) -> ModelInfo {
 /// Role caches contain IDs, not capabilities. Resolve the exact selected ID
 /// (also for --model), without adding other account models to exec's registry.
 pub(crate) async fn exec_model_info(provider: &str, id: &str) -> ModelInfo {
-    if let Ok(Some(info)) =
-        EXEC_LISTING.try_with(|listing| listing.borrow().get_for_provider(provider, id).cloned())
-    {
+    let (cached, attempted) = EXEC_LISTING
+        .try_with(|listing| {
+            let listing = listing.borrow();
+            (
+                listing.models.get_for_provider(provider, id).cloned(),
+                listing.live_roles.contains_key(provider),
+            )
+        })
+        .unwrap_or_default();
+    if let Some(info) = cached {
         return info;
     }
     let mut info = host_model_info(provider, id);
@@ -271,7 +284,7 @@ pub(crate) async fn exec_model_info(provider: &str, id: &str) -> ModelInfo {
             apply_models_dev(&mut info, model);
         }
     }
-    if info.supports_reasoning_effort {
+    if attempted || info.supports_reasoning_effort {
         return info;
     }
     let lookup = async {
@@ -465,7 +478,7 @@ fn live_infos_with_metadata(
                 .cloned()
                 .unwrap_or_else(|| host_model_info(provider, id));
             apply_live_metadata(&mut info, &entry);
-            Some(remember_discovered(info))
+            Some(info)
         })
         .collect()
 }
@@ -590,6 +603,15 @@ where
                 || !ids.insert(id.to_owned())
             {
                 continue;
+            }
+            // A later page can fail or time out. Keep exact capabilities for
+            // exec, but never rank roles from an incomplete catalog.
+            if selected.is_none() {
+                let _ = EXEC_LISTING.try_with(|listing| {
+                    let mut info = host_model_info(provider, id.trim());
+                    apply_live_metadata(&mut info, entry);
+                    listing.borrow_mut().models.register(info);
+                });
             }
             let mut entry = entry.clone();
             entry["id"] = serde_json::Value::String(id.to_owned());
@@ -1461,20 +1483,24 @@ reasoning = { supported = false, effort = [] }
             .await
             .unwrap();
         assert_eq!(entries.len(), 3);
-        let partial = fetch_live_pages(
-            "anthropic",
-            "https://fixture.invalid/v1/models",
-            None,
-            |url| {
-                std::future::ready(if url.query().is_some() {
-                    None
-                } else {
-                    Some(serde_json::json!({"data":[{"id":"one"}],"has_more":true,"last_id":"one"}))
-                })
-            },
-        )
-        .await;
-        assert!(partial.is_none());
+        EXEC_LISTING
+            .scope(Default::default(), async {
+                let partial = fetch_live_pages(
+                    "fixture",
+                    "https://fixture.invalid/v1/models",
+                    None,
+                    |url| {
+                        std::future::ready(url.query().is_none().then(|| serde_json::json!({
+                            "data":[{"id":"one","context_length":64000}],"has_more":true,"last_id":"one"
+                        })))
+                    },
+                )
+                .await;
+                assert!(partial.is_none());
+                let selected = exec_model_info("fixture", "one").await;
+                assert_eq!(selected.context_window, 64000);
+            })
+            .await;
         let foreign = fetch_live_pages("openai", "https://fixture.invalid/v1/models", None, |_| {
             std::future::ready(Some(
                 serde_json::json!({"data":[],"next":"https://other.invalid/v1/models"}),
@@ -1872,7 +1898,7 @@ tools = { supported = true }
         assert!(!host_model_info("openai-codex", id).supports_reasoning_effort);
         for supported in [true, false] {
             EXEC_LISTING.sync_scope(Default::default(), || {
-                assert!(EXEC_LISTING.with(|listing| listing.borrow().get(id).is_none()));
+                assert!(EXEC_LISTING.with(|listing| listing.borrow().models.get(id).is_none()));
                 let levels = if supported { vec![serde_json::json!({"effort":"high"})] } else { vec![] };
                 codex_model_infos(&serde_json::json!({"models":[{"slug":id, "supported_reasoning_levels":levels}]}));
                 let selected = rt.block_on(exec_model_info("openai-codex", id));

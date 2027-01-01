@@ -51,16 +51,18 @@ fn fake_exec(
     let url = format!("http://{addr}/v1");
     let server = std::thread::spawn(move || {
         let mut requests = 0;
+        let mut listings = 0;
         loop {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(&stream);
             let mut request = String::new();
             while !request.ends_with("\r\n\r\n") {
                 if reader.read_line(&mut request).unwrap() == 0 {
-                    return requests;
+                    return (requests, listings);
                 }
             }
             if request.starts_with("GET ") {
+                listings += 1;
                 write!(
                     stream,
                     "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -105,13 +107,22 @@ fn fake_exec(
         .env("OPENAI_API_KEY", "local-test")
         .env("TK_EXEC_METRICS", "1")
         .env("TK_MAX_TURNS", turns.to_string())
-        .args(["exec", "--json", "--provider", "openai", "--model", "gpt-5"])
+        .args([
+            "exec",
+            "--json",
+            "--provider",
+            "openai",
+            "--model",
+            "glm-5.3",
+        ])
         .args(["--effort", "none", "test"])
         .output()
         .unwrap();
     // Wake accept even when the client correctly skips the replay replies.
     drop(TcpStream::connect(addr).unwrap());
-    (output, server.join().unwrap())
+    let (requests, listings) = server.join().unwrap();
+    assert_eq!(listings, 1, "exec retried an unsupported model listing");
+    (output, requests)
 }
 
 #[test]
