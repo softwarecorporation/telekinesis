@@ -8,7 +8,7 @@ import subprocess as sp
 import time
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from repo_preflight import MODEL, SHELL, OutputLimit, trial
+from repo_preflight import MODEL, PLAN_MODELS, SHELL, OutputLimit, trial
 
 ENDPOINT = 'https://api.z.ai/api/coding/paas/v4/chat/completions'
 TOOL = dict(type='function', function=dict(
@@ -66,18 +66,21 @@ class Calibration:
                       'def preview(defaults, env, overrides):\n    return merge(defaults, env, overrides)\n'),
     }
 
-    def __init__(self, key):
+    def __init__(self, key, model=MODEL):
         self.key = key
+        self.model = model
         self.finished = False
         self.usage = []
         self.turns = []
         self.command_ids = {}
 
     def next_command(self, client, body):
+        if body.get('model', self.model) != self.model:
+            raise ValueError('unexpected client model')
         messages = history(client, body)
         if len(self.usage) >= 10 or self.finished:
             raise ValueError('request budget exhausted')
-        data = json.dumps(dict(model=MODEL, messages=messages, tools=[TOOL], temperature=0,
+        data = json.dumps(dict(model=self.model, messages=messages, tools=[TOOL], temperature=0,
                                stream=False, thinking={'type': 'disabled'}, max_tokens=2048)).encode()
         if self.key.encode() in data or b'/Users/' in data or len(data) > 512 * 1024:
             raise ValueError('unexpected request content')
@@ -87,7 +90,7 @@ class Calibration:
         with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=45) as response:
             result = json.loads(response.read(256 * 1024))
         plan_s = time.monotonic() - start
-        if result['model'] != MODEL:
+        if result['model'] != self.model:
             raise ValueError('unexpected plan model')
         choice, = result['choices']
         usage = result['usage']
@@ -132,14 +135,15 @@ class Calibration:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('clients', type=Path)
+    parser.add_argument('--model', choices=PLAN_MODELS, default=MODEL)
     parser.add_argument('--live', action='store_true', help='use up to 40 Coding Plan requests')
     args = parser.parse_args()
     root = args.clients.resolve(strict=True)
     for client in SHELL:
-        print(json.dumps(trial(client, root)), flush=True)
+        print(json.dumps(trial(client, root, model=args.model)), flush=True)
     if args.live:
         key = os.getenv('ZAI_CODING_PLAN_KEY')
         if not key:
             parser.error('missing ZAI_CODING_PLAN_KEY')
         for client in SHELL:
-            print(json.dumps(trial(client, root, Calibration(key))), flush=True)
+            print(json.dumps(trial(client, root, Calibration(key, args.model), model=args.model)), flush=True)

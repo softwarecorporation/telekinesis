@@ -18,11 +18,12 @@ class CalibrationTests(unittest.TestCase):
     @patch('repo_generation.Repository')
     @patch('repo_generation.trial')
     def test_grade_only_never_fills_missing_generations_or_needs_plan_access(self, trial, repo, grade):
-        def generate(client, clients, run, repository):
+        def generate(client, clients, run, repository, model):
+            self.assertEqual(run.model, model)
             (runs / f'fixture.{client}/model.patch').write_bytes(b'edit')
             if trial.call_count == 1:
                 repo.return_value.image = 'sha256:changed'
-            return dict(client=client, task='fixture', binary=sha256(client.encode()).hexdigest(),
+            return dict(client=client, task='fixture', model=model, binary=sha256(client.encode()).hexdigest(),
                         image='original', status='completed', patch_sha256=sha256(b'edit').hexdigest())
 
         trial.side_effect = generate
@@ -48,6 +49,9 @@ class CalibrationTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'image changed'):
                         quartet(*args, 'generate')
                     self.assertEqual(len(list(runs.glob('*/started'))), 1)
+                    with self.assertRaisesRegex(ValueError, 'incompatible saved generation'):
+                        quartet(*args, 'generate', model='glm-5.3-flash')
+                    self.assertEqual(trial.call_count, 1)
                     repo.return_value.image = 'sha256:original'
                     quartet(*args, 'generate')
                 self.assertEqual(len(list(runs.glob('*/generation.json'))), 4)
@@ -114,23 +118,24 @@ class CalibrationTests(unittest.TestCase):
 
     @patch('repo_calibration.build_opener')
     def test_codex_shell_history_and_usage_cross_the_plan_bridge(self, opener):
-        run = Calibration('local-test-key')
+        run = Calibration('local-test-key', 'glm-5.3-flash')
         run.prompt = 'Read loader.py.\nCommit the fix.\n'
-        body = dict(model='glm-5.3', tools=[dict(type='function', name='exec_command')], input=[
+        body = dict(model='glm-5.3-flash', tools=[dict(type='function', name='exec_command')], input=[
             dict(type='message', role='user', content=[dict(type='input_text', text=run.prompt)]),
             dict(type='function_call', call_id='x', name='exec_command', arguments='{"cmd":"ls"}'),
             dict(type='function_call_output', call_id='x', output='loader.py'),
         ])
         response = opener.return_value.open.return_value.__enter__.return_value
         response.read.return_value = json.dumps(dict(
-            model='glm-5.3', usage=dict(prompt_tokens=123, completion_tokens=17),
+            model='glm-5.3-flash', usage=dict(prompt_tokens=123, completion_tokens=17),
             choices=[dict(finish_reason='stop', message=dict(content='Finished.'))])).encode()
-        _, stream = reply('codex', '/v1/responses', body, 1, None, run)
+        _, stream = reply('codex', '/v1/responses', body, 1, None, run, model=run.model)
         request = opener.return_value.open.call_args.args[0]
         self.assertEqual(request.full_url, 'https://api.z.ai/api/coding/paas/v4/chat/completions')
         self.assertIsInstance(opener.call_args.args[1], NoRedirect)
         self.assertNotIn(b'local-test-key', request.data)
         sent = json.loads(request.data)
+        self.assertEqual(sent['model'], 'glm-5.3-flash')
         self.assertEqual([tool['function']['name'] for tool in sent['tools']], ['shell'])
         call, result = sent['messages'][-2:]
         fn = call['tool_calls'][0]['function']
@@ -138,6 +143,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(json.loads(fn['arguments']), {'command': 'ls'})
         self.assertEqual(result, dict(role='tool', tool_call_id='x', content='loader.py'))
         completed = json.loads(stream.strip().splitlines()[-1].removeprefix(b'data: '))['response']
+        self.assertEqual(completed['model'], 'glm-5.3-flash')
         self.assertEqual(completed['usage']['total_tokens'], 140)
         self.assertEqual(completed['output'][0]['content'][0]['text'], 'Finished.')
 

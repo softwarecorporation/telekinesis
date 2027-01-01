@@ -10,6 +10,7 @@ from statistics import median
 
 from holdout import MANIFEST_SHA
 from official_grade import required_tests, verified_trial
+from repo_preflight import MODEL, PLAN_MODELS
 
 CLIENTS = ('tk', 'codex', 'opencode', 'fx')
 
@@ -25,7 +26,7 @@ def missing_tests(run, trial):
     return len(required_tests(trial, 'deep') - observed)
 
 
-def verified_rows(root, panels):
+def verified_rows(root, panels, model=MODEL):
     tasks = {entry['task']: entry for panel in panels for entry in panel}
     builds, images, checksums = {}, {}, {}
     protocol = None
@@ -38,7 +39,7 @@ def verified_rows(root, panels):
         if task not in tasks or client not in CLIENTS or result.parent.name != f'{task}.{client}':
             raise ValueError(f'unexpected trial: {result}')
         entry = tasks[task]
-        if (row['model'] != 'glm-5.3' or row['scripted'] is not False
+        if (row['model'] != model or row['scripted'] is not False
                 or row['base'] != entry['base'] or row['prompt'] != entry['hashes']['instruction.md']
                 or row['status'] not in ('completed', 'timeout', 'request_limit', 'output_limit')
                 or type(row['requests']) is not int or not 1 <= row['requests'] <= 10
@@ -115,9 +116,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
     parser.add_argument('runs', type=Path)
+    parser.add_argument('--model', choices=PLAN_MODELS, default=MODEL)
     args = parser.parse_args()
     data = args.manifest.read_bytes()
     if sha256(data).hexdigest() != MANIFEST_SHA or not args.runs.is_dir():
         parser.error('expected the frozen manifest and a run directory')
     panels = json.loads(data)['panels']
-    print(json.dumps(summarize(panels, verified_rows(args.runs, panels)), indent=2))
+    reports = summarize(panels, verified_rows(args.runs, panels, args.model))
+    print(json.dumps([dict(model=args.model, **report) for report in reports], indent=2))

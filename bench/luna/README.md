@@ -2,7 +2,7 @@
 
 For the separate GPT-6.3 Astra runs with upstream DeepSWE and SWE-bench Pro V2 verifiers, see [the Astra protocol](ASTRA.md).
 
-### GLM-5.3 held-out repository panels
+### Per-model GLM held-out repository panels
 
 Use Python 3.11+ with the [pinned hub index](https://huggingface.co/spaces/harness-hub/harness-leaderboard/raw/62314e1806886cf53a2277c5b976911b95e71eef/hlb/data/benchmarks.json)
 and [DeepSWE archive](https://codeload.github.com/datacurve-ai/deep-swe/tar.gz/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea).
@@ -387,8 +387,15 @@ model access, grading correctness, or live budget sufficiency.
 ### Coding Plan runs in DeepSWE images
 
 With the task image and `tk-luna-base` already cached, run the offline transport
-check in a disposable task. Supply separate directories for the four ARM64
-clients (including `codex-code-mode-host`) and the ARM64 runtime libraries.
+check in a disposable task. Supply the four clients (including `codex-code-mode-host`)
+in `CLIENTS`. Use an empty `LIB` directory for native Linux amd64 clients or
+put the ARM64 runtime libraries there for ARM64 clients.
+
+Pass the same `--model` (default `glm-5.3`) to preflight, calibration, generation,
+grading and `holdout_report.py`. Use a separate run directory for each model,
+architecture and set of builds. The model list reflects the Coding Plan catalog,
+not guaranteed access. Never pool models or compare these shell-only scores
+with runs that expose native editing tools.
 
 ```sh
 python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB PROBES
@@ -402,7 +409,7 @@ empty and reference controls. Never use the probe directory for scores.
 python3 -B bench/luna/repo_generation.py TASK CLIENTS LIB RUNS --live-manifest manifest.json
 ```
 
-One invocation rotates the starting client by task and allows up to ten GLM-5.3
+One invocation rotates the starting client by task and allows up to ten model
 responses and 240 seconds per client. These are constrained shell-only runs.
 The bridge forwards only the first shell call per response for every client.
 It counts all response tokens and records discarded calls as `extra_calls` in
