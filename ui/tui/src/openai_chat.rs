@@ -26,6 +26,7 @@ pub(crate) fn session_id() -> &'static str {
 /// (observed on Z.ai GLM). This implementation handles both: usage events
 /// never short-circuit finish-reason processing.
 pub struct OpenAiChatProvider {
+    client: OnceLock<reqwest::Client>,
     key: String,
     id: &'static str,
     name: &'static str,
@@ -42,6 +43,7 @@ impl OpenAiChatProvider {
         chat_url: impl Into<String>,
     ) -> Self {
         Self {
+            client: OnceLock::new(),
             key: api_key.into(),
             id,
             name,
@@ -100,15 +102,16 @@ impl OpenAiChatProvider {
     /// per-account and concurrent bench harnesses hit them constantly; an
     /// unbackoffed fail was killing SWE cells minutes after the 400 fix.
     async fn send_with_retry(
-        url: &str,
+        &self,
         headers: &HeaderMap,
         body: &Value,
     ) -> Result<reqwest::Response, String> {
         const MAX_ATTEMPTS: u32 = 6;
+        let client = self.client.get_or_init(reqwest::Client::new);
         let mut delay = Duration::from_secs(5);
         for attempt in 1..=MAX_ATTEMPTS {
-            let response = reqwest::Client::new()
-                .post(url)
+            let response = client
+                .post(&self.chat_url)
                 .headers(headers.clone())
                 .json(body)
                 .send()
@@ -155,7 +158,8 @@ impl Provider for OpenAiChatProvider {
     ) -> Result<StreamResult, ProviderError> {
         let bare = model.split('/').next_back().unwrap_or(model);
         let body = chat_request_body(messages, system, bare, tools, reasoning_effort);
-        let response = Self::send_with_retry(&self.chat_url, &self.headers()?, &body)
+        let response = self
+            .send_with_retry(&self.headers()?, &body)
             .await
             .map_err(|error| {
                 ProviderError::Api(format!("{} request failed: {error}", self.name))
