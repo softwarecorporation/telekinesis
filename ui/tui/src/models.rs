@@ -91,13 +91,7 @@ pub(crate) async fn fetch_codex_models(
     if let Some(account_id) = account_id.filter(|id| !id.trim().is_empty()) {
         request = request.header("chatgpt-account-id", account_id);
     }
-    let Ok(response) = request.send().await else {
-        return Vec::new();
-    };
-    let Ok(response) = response.error_for_status() else {
-        return Vec::new();
-    };
-    let Ok(value) = response.json::<serde_json::Value>().await else {
+    let Some(value) = listing_page(request, true).await else {
         return Vec::new();
     };
     codex_model_infos(&value)
@@ -399,6 +393,25 @@ fn models_client() -> Option<reqwest::Client> {
         .ok()
 }
 
+async fn listing_page(request: reqwest::RequestBuilder, first: bool) -> Option<serde_json::Value> {
+    // Keep exec's chance to recover missing capabilities within the original
+    // discovery deadline. Never restart pagination or override Retry-After.
+    let retry = if first && EXEC_LISTING.try_with(|_| ()).is_ok() {
+        request.try_clone()
+    } else {
+        None
+    };
+    let mut response = request.send().await.ok()?;
+    if matches!(response.status().as_u16(), 500 | 502 | 503 | 504)
+        && !response
+            .headers()
+            .contains_key(reqwest::header::RETRY_AFTER)
+    {
+        response = retry?.send().await.ok()?;
+    }
+    response.error_for_status().ok()?.json().await.ok()
+}
+
 /// Fetch one provider's live `/models` listing. A provider that fails, times
 /// out, or answers in an unexpected shape contributes nothing.
 async fn live_entries(
@@ -417,6 +430,7 @@ async fn live_entries(
     let entries = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         fetch_live_pages(&provider, &url, selected, |page_url| {
+            let first = selected.is_none() && page_url.as_str() == url;
             let request = match api {
                 provider_catalog::ProviderApi::Anthropic => client
                     .get(page_url)
@@ -425,17 +439,7 @@ async fn live_entries(
                 _ if provider == "google" => client.get(page_url).header("x-goog-api-key", &key),
                 _ => client.get(page_url).bearer_auth(&key),
             };
-            async move {
-                request
-                    .send()
-                    .await
-                    .ok()?
-                    .error_for_status()
-                    .ok()?
-                    .json()
-                    .await
-                    .ok()
-            }
+            listing_page(request, first)
         }),
     )
     .await

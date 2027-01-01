@@ -42,6 +42,15 @@ fn fake_exec(
     turns: usize,
     replies: Vec<Option<serde_json::Value>>,
 ) -> (std::process::Output, usize) {
+    fake_exec_with_listing(home, turns, replies, &["404 Not Found"])
+}
+
+fn fake_exec_with_listing(
+    home: &std::path::Path,
+    turns: usize,
+    replies: Vec<Option<serde_json::Value>>,
+    listing_responses: &'static [&str],
+) -> (std::process::Output, usize) {
     use serde_json::json;
     use std::io::{BufRead, BufReader, Read};
     use std::net::{TcpListener, TcpStream};
@@ -62,10 +71,17 @@ fn fake_exec(
                 }
             }
             if request.starts_with("GET ") {
+                let status = listing_responses[listings];
                 listings += 1;
+                let body = if status == "200 OK" {
+                    r#"{"data":[{"id":"glm-5.3","reasoning":true,"capabilities":{"effort":{"supported":true}}}]}"#
+                } else {
+                    ""
+                };
                 write!(
                     stream,
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
                 )
                 .unwrap();
                 continue;
@@ -77,7 +93,12 @@ fn fake_exec(
                 .unwrap()
                 .parse()
                 .unwrap();
-            reader.read_exact(&mut vec![0; size]).unwrap();
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            if listing_responses.contains(&"200 OK") {
+                let chat: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(chat["reasoning_effort"], "low");
+            }
             let delta = &replies[requests];
             requests += 1;
             let reason = match delta {
@@ -115,14 +136,33 @@ fn fake_exec(
             "--model",
             "glm-5.3",
         ])
-        .args(["--effort", "none", "test"])
+        .args(["--effort", "low", "test"])
         .output()
         .unwrap();
     // Wake accept even when the client correctly skips the replay replies.
     drop(TcpStream::connect(addr).unwrap());
     let (requests, listings) = server.join().unwrap();
-    assert_eq!(listings, 1, "exec retried an unsupported model listing");
+    assert_eq!(listings, listing_responses.len());
     (output, requests)
+}
+
+#[test]
+fn exec_recovers_capabilities_only_after_transient_listing_errors() {
+    for statuses in [
+        &["500 Internal Server Error", "200 OK"][..],
+        &["503 Service Unavailable\r\nRetry-After: 30"],
+        &["501 Not Implemented"],
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let (output, requests) = fake_exec_with_listing(
+            home.path(),
+            1,
+            vec![Some(serde_json::json!({"content":"done"}))],
+            statuses,
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(requests, 1);
+    }
 }
 
 #[test]
