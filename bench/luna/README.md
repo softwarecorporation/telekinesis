@@ -98,9 +98,10 @@ NodeBB and qutebrowser. The selector excludes the 12 prior Astra issues and
 OpenLibrary calibration, filters sensitive topics by keyword, and requires both
 tests that the fix must turn green and separate tests that must stay green. It deals
 each repository's seeded order across the three panels without replacement.
-The frozen digest covers the prompts, task configuration and verifier files.
-Image tags still need immutable digests and offline pristine and reference checks
-before inference. Keep these panels separate from DeepSWE and the Astra results.
+The frozen digest covers the prompts, task configuration, verifier files and
+[Linux amd64 image digests](pro_images.json). Pull the full `image` reference
+including `@sha256:…`. Before inference, verify offline that the pristine checkout
+fails and the reference passes. Keep these panels separate from DeepSWE and Astra.
 
 ## Reproduce the Luna comparison
 

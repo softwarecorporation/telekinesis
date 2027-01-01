@@ -12,7 +12,7 @@ from official_grade import pro_test_names
 from panel import PRO
 
 REV = '66f92766bba642462d4bbe5479e83f91f9211862'
-MANIFEST_SHA = '36b2a5ec4a5a3f90ee89df2d8d036eabccd41a1f686011c022fdc0efb85ee04e'
+MANIFEST_SHA = 'fb55281f78d431d9a12f9677ad68a8af2cb0a4a7919f603e72c0eec71186b84c'
 CALIBRATION = 'instance_internetarchive__openlibrary-00bec1e7c8f3272c469a58e1377df03f955ed478-v13642507b4fc1f8d234172bf8129942da2c2ca26'
 REPOS = ('element-hq__element-web', 'ansible__ansible', 'internetarchive__openlibrary',
          'NodeBB__NodeBB', 'qutebrowser__qutebrowser')
@@ -24,6 +24,7 @@ EXCLUDE = re.compile(r'auth|secur|password|credential|encrypt|decrypt|token|cert
 
 def manifest(archive):
     prefix = f'SWE-bench_Pro-os-{REV}/v2/tasks/'
+    images = json.loads(Path(__file__).with_name('pro_images.json').read_bytes())
     prior = sorted([*PRO, CALIBRATION])
     panels = [[], [], []]
     seen = set()
@@ -55,7 +56,8 @@ def manifest(archive):
                 raise ValueError(f'unexpected task: {task}')
             seen.add(prompt)
             hashes = {name: sha256(data).hexdigest() for name, data in files.items()}
-            panels[selected % 3].append(dict(repo=repo, task=task, image=image, hashes=hashes))
+            pinned = f'{image}@{images[task]}'
+            panels[selected % 3].append(dict(repo=repo, task=task, image=pinned, hashes=hashes))
             selected += 1
             if selected == 12:
                 break
