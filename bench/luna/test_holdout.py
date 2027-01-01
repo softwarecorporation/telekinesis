@@ -33,6 +33,24 @@ class ProTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_control(config, pristine, pristine)
 
+    def test_candidate_compares_actual_pristine_results_not_group_labels(self):
+        config = dict(fail_to_pass=['a', 'b', 'c'], pass_to_pass=['d', 'e'])
+
+        def report(failures):
+            return dict(tests=[dict(name=n, status='FAILED' if n in failures else 'PASSED')
+                               for n in 'abcde'])
+
+        controls = config, report('ab'), report('')
+        self.assertEqual(check_control(*controls, report('bcd'))['candidate'],
+                         dict(fixed=['a'], regressed=['c', 'd'], still_failing=['b'], preserved=1))
+        candidate = report('')
+        candidate['tests'][0]['status'] = 'ERROR'
+        with self.assertRaisesRegex(ValueError, 'candidate'):
+            check_control(*controls, candidate)
+        candidate['tests'].pop(0)
+        with self.assertRaisesRegex(ValueError, 'not reported'):
+            check_control(*controls, candidate)
+
 
 class PanelTests(unittest.TestCase):
     def setUp(self):

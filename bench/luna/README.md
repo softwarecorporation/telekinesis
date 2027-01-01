@@ -124,6 +124,12 @@ on the reference. It counts repeated display names once when all rows agree.
 Conflicting, missing, skipped or errored required tests need review. This checks the test
 reports only; verify the image digest and clean starting commit separately.
 
+For a completed patch, append `--candidate client/output.json` to the same
+command. The `candidate` section lists fixes, regressions and remaining failures
+relative to the pristine run. A required test that passed before the edit and
+fails afterward counts as a regression even if the fixture labels it fail-to-pass.
+These diagnostics do not change the official reward.
+
 ## Reproduce the Luna comparison
 
 The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).
