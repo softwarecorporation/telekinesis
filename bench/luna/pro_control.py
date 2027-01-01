@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from official_grade import pro_test_names, pro_test_statuses
-from pro_holdout import MANIFEST_SHA
+from pro_holdout import MANIFEST_SHA, PANEL_ONE_SHA
 
 
 def check_control(config, pristine, reference):
@@ -37,7 +37,7 @@ if __name__ == '__main__':
     parser.add_argument('reference', type=Path, help='reference verifier output.json')
     args = parser.parse_args()
     data = args.manifest.read_bytes()
-    if sha256(data).hexdigest() != MANIFEST_SHA:
+    if sha256(data).hexdigest() not in (MANIFEST_SHA, PANEL_ONE_SHA):
         parser.error('expected the frozen Pro V2 manifest')
     tasks = {e['task']: e for panel in json.loads(data)['panels'] for e in panel}
     config = (args.task / 'tests/config.json').read_bytes()

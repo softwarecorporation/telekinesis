@@ -103,6 +103,14 @@ The frozen digest covers the prompts, task configuration, verifier files and
 including `@sha256:…`. Before inference, verify offline that the pristine checkout
 fails and the reference passes. Keep these panels separate from DeepSWE and Astra.
 
+Use `python3 -B bench/luna/pro_holdout.py pro.tar.gz pro-checked.json --panel-one`
+to reproduce the first panel after offline checks. Element `72a8f8f0` and OpenLibrary
+`0a90f9f0` omitted 2 and 14 required tests on the pristine checkout because imports
+failed. Before inference, each took the next eligible issue in its repository's
+seeded order after the original 12: `ecfd1736` and `fad4a40a`, respectively.
+Each replacement records the original ID in `replaces`. The other 58 slots stay
+unchanged. Never replace a task based on a model result.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows:
 
