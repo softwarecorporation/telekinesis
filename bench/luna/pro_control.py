@@ -200,6 +200,19 @@ def check_metrics(generation, result, usage):
     return check_measurements(result)
 
 
+def cached_tokens(call):
+    usage = call['usage']
+    details = usage.get('prompt_tokens_details')
+    if details is None:
+        return None
+    if not isinstance(details, dict):
+        raise ValueError('invalid cached tokens detail')
+    cached = details.get('cached_tokens')
+    if cached is not None and (type(cached) is not int or not 0 <= cached <= usage['prompt_tokens']):
+        raise ValueError('invalid cached tokens count')
+    return cached
+
+
 def check_measurements(result):
     turns = result['turns']
     wall = result['client_wall_s']
@@ -221,7 +234,8 @@ def check_measurements(result):
                 or type(turn['exit']) is not int or turn['exit'] != 0
                 or (result['client'] == 'tk' and turn['stop_reason'] != 'end_turn')):
             raise ValueError(f'incomplete native turn {index}')
-        breakdown.append(dict(wall_s=turn['wall_s'], provider_wall_s=round(provider_wall, 3), requests=len(calls)))
+        breakdown.append(dict(wall_s=turn['wall_s'], provider_wall_s=round(provider_wall, 3), requests=len(calls),
+                              first_cached_tokens=cached_tokens(calls[0]), last_cached_tokens=cached_tokens(calls[-1])))
     # Each duration is rounded independently to milliseconds by the native runner.
     if wall + 0.002 < sum(t['wall_s'] for t in turns):
         raise ValueError('client time shorter than its turns')

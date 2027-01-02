@@ -235,6 +235,9 @@ without retries, and checks elapsed time and peak memory for consistency.
 `metrics.turns` lists the edit and review in order. Each entry reports elapsed
 seconds, request count and `provider_wall_s`, the sum of request durations
 including network time. That time is already part of `wall_s`.
+Compare the edit’s `last_cached_tokens` with the review’s `first_cached_tokens`
+to spot a drop in prompt reuse. These are provider counts for individual
+requests. A missing count is `null`, not zero. Neither count affects scoring.
 The checker cannot independently measure the original process or authenticate the logs.
 Only compare time and memory on tasks all four clients passed. A failed patch
 can have valid measurements without contributing to either median.

@@ -100,13 +100,20 @@ class ProTests(unittest.TestCase):
         ledger = [dict(turn=i, request_sha256=str(i) * 64, http_status=200, finish='stop', retry=False,
                        wall_s=0.8, usage=dict(prompt_tokens=20, completion_tokens=5)) for i in (1, 2)]
         ledger.insert(1, dict(ledger[1], request_sha256='3' * 64, finish='tool_calls', wall_s=0.4))
+        ledger[0]['usage']['prompt_tokens_details'] = dict(cached_tokens=16)
+        ledger[1]['usage'] = dict(ledger[1]['usage'], prompt_tokens_details=dict(cached_tokens=0))
         result = dict(run, turns=turns, client_error=None, provider=False, client_wall_s=3.1,
                       git_before_peak=0, memory_peak_at_launch_bytes=10, memory_peak_bytes=30, ledger=ledger)
         usage = [dict(row, failed=False, reason='') for row in ledger]
         self.assertEqual(check_metrics(run, result, usage), dict(wall_s=3.1, peak_bytes=30, requests=3, turns=[
-            dict(wall_s=1, provider_wall_s=0.8, requests=1),
-            dict(wall_s=2, provider_wall_s=1.2, requests=2),
+            dict(wall_s=1, provider_wall_s=0.8, requests=1, first_cached_tokens=16, last_cached_tokens=16),
+            dict(wall_s=2, provider_wall_s=1.2, requests=2, first_cached_tokens=0, last_cached_tokens=None),
         ]))
+        for cached in (-1, 21, True):
+            changed = dict(ledger[0], usage=dict(ledger[0]['usage'], prompt_tokens_details=dict(cached_tokens=cached)))
+            with self.subTest(cached=cached), self.assertRaisesRegex(ValueError, 'cached tokens'):
+                check_metrics(run, dict(result, ledger=[changed, *ledger[1:]]),
+                              [dict(changed, failed=False, reason=''), *usage[1:]])
         for change in [dict(turns=turns[:1]), dict(client_wall_s=2), dict(memory_peak_bytes=9),
                        dict(patch_sha256='c' * 64), dict(git_before_peak=1)]:
             with self.subTest(change=change), self.assertRaises(ValueError):
