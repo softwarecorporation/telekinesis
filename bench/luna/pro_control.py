@@ -10,20 +10,37 @@ import re
 from official_grade import pro_test_names, pro_test_statuses
 from pro_holdout import FROZEN_MANIFESTS
 
+
+def redis_files(base, incremental):
+    return {
+        'appendonlydir/appendonly.aof.1.base.rdb': base,
+        'appendonlydir/appendonly.aof.1.incr.aof': incremental,
+        'appendonlydir/appendonly.aof.manifest': 'ca465c5845ad4d4c0a2b4cda8853efeb9423cb4242a4eaaa5ecbaa00a4e75492',
+    }
+
+
 # These NodeBB images ship untracked Redis state. Both replays must attest it.
 NODEBB_BASELINES = {
     '785ae39ed1b1bcca2fc540413c17cabc8ff9a815149bb5af8f7aef62ce910d14': (
-        '163c977d2f4891fa7c4372b9f6a686b1fa34350f', {
-            'appendonlydir/appendonly.aof.1.base.rdb': 'deaa8a0704e057318fb047e8cf19dee9f646e60fd0d1c46d51f45a50daf36750',
-            'appendonlydir/appendonly.aof.1.incr.aof': '6c369ed56a31a50807e3055ed90bf438533e1a6d80d8e481c42fdb1050203350',
-            'appendonlydir/appendonly.aof.manifest': 'ca465c5845ad4d4c0a2b4cda8853efeb9423cb4242a4eaaa5ecbaa00a4e75492',
-        }),
+        '163c977d2f4891fa7c4372b9f6a686b1fa34350f', redis_files(
+            'deaa8a0704e057318fb047e8cf19dee9f646e60fd0d1c46d51f45a50daf36750',
+            '6c369ed56a31a50807e3055ed90bf438533e1a6d80d8e481c42fdb1050203350')),
     'b150ab8cdbbd7617d19301677c5d11e565e5665d39f2fc8da4d528e6d513e030': (
-        '6ecc791db9bfbb2a22e113e4630071da87ce3c1e', {
-            'appendonlydir/appendonly.aof.1.base.rdb': 'fff1e1d616fc15d6842f80166334cf0634528c5d9eedd6d52392c63c851e5871',
-            'appendonlydir/appendonly.aof.1.incr.aof': 'a9a115bcc90f228b3f915967983e76895c412ed2269dcdba3e9312de2242c63a',
-            'appendonlydir/appendonly.aof.manifest': 'ca465c5845ad4d4c0a2b4cda8853efeb9423cb4242a4eaaa5ecbaa00a4e75492',
-        }),
+        '6ecc791db9bfbb2a22e113e4630071da87ce3c1e', redis_files(
+            'fff1e1d616fc15d6842f80166334cf0634528c5d9eedd6d52392c63c851e5871',
+            'a9a115bcc90f228b3f915967983e76895c412ed2269dcdba3e9312de2242c63a')),
+    '34b46f94d3e0de832abffc0be226dfaa4050f02c0e983eca763da827bebec159': (
+        '6bbe3d1c4cefe56f81629dfa3343fd0a875d9cf1', redis_files(
+            'fa69b3baaad9d92e72f58ac35c7835a18fea225d964062f0d0fca48777efd7c7',
+            '72ea12c9f473d9d87c6a458f2120b03afeeaa1fe48dd990504a9e24ac7d342cf')),
+    '53c1bb4f422d3ede500ff695be350726131863e5b983545d2c1e18b91e7f9869': (
+        '7f48edc02aa68c547d96ad7d6432ff8c1e359742', redis_files(
+            '3108f8237a8bf0d8e6c867eb470dfb523fd0e8bb30508427735d9754c6a28f45',
+            'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')),
+    'accc3e9848f3606e8c96506eac2b3f80d88f414863903e0fe4403d071c6d92b6': (
+        'd9c42c000cd6c624794722fd55a741aff9d18823', redis_files(
+            '647fd087bd05cc6470af243d8c1320195d591213d0839de5a0f7e52b1cd57141',
+            'a841edc937f6308a3365c4cf4e102a8c9188cb5e5a29085c577c2e00cc4128fd')),
 }
 
 
