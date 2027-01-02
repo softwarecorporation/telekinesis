@@ -159,6 +159,11 @@ tasks](pro_web_images.json). The resulting 79 candidates have no overlapping
 tests to fix. Preservation tests may repeat. A pinned image alone does not
 establish that its pristine and reference runs meet the control requirements.
 
+Use `--reserve-queue` to reproduce [six additional controls](pro_reserve_images.json),
+two each from Ansible, Flipt and qutebrowser. Their 41 tests to fix are disjoint
+from one another and from all previously pinned candidates, including those
+excluded from the earlier queues. This leaves the original queue order intact.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows
 against the manifest used for that run. For the panel-one replacements, use:

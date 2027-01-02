@@ -65,14 +65,18 @@ def pinned_entry(task, files, images):
                 hashes={name: sha256(data).hexdigest() for name, data in files.items()})
 
 
-def fresh_queue(archive, *, disjoint=False):
+def fresh_queue(archive, *, disjoint=False, reserves=False):
     tasks = load_tasks(archive)
     images = json.loads(Path(__file__).with_name('pro_fresh_images.json').read_bytes())
     expected = '54c42376781043cecde8dc766af366e3a1c3ba7dc0d1a9fecd5e7749ebae70fa'
-    if disjoint:
+    if disjoint or reserves:
         images.update(json.loads(Path(__file__).with_name('pro_web_images.json').read_bytes()))
         expected = '07f0a595d685bc62f8c05123d387d4a8e0b5b38e3b6280f2bf0d001064a35b2b'
     prior = set(json.loads(Path(__file__).with_name('pro_images.json').read_bytes()))
+    if reserves:
+        prior.update(images)
+        images = json.loads(Path(__file__).with_name('pro_reserve_images.json').read_bytes())
+        expected = '78e5d7547e1515cb0369fe4533e77b1091209c327c9c8801a1e81a3492f7d5a0'
     prior.update([*PRO, CALIBRATION])
     # Prior exclusions without a published image pin.
     prior.update(t for t in tasks if t.startswith(('instance_ansible__ansible-1ee70fc2',
@@ -93,7 +97,7 @@ def fresh_queue(archive, *, disjoint=False):
         if seen & keys:
             continue
         seen.update(keys)
-        if disjoint and not used_tests.isdisjoint(fixes):
+        if (disjoint or reserves) and not used_tests.isdisjoint(fixes):
             continue
         used_tests.update(fixes)
         regressions = pro_test_names(tests['pass_to_pass'])
@@ -161,6 +165,7 @@ if __name__ == '__main__':
     controls = parser.add_mutually_exclusive_group()
     controls.add_argument('--fresh-queue', action='store_true', help='select unused controls, not scored panels')
     controls.add_argument('--disjoint-queue', action='store_true', help='exclude even partially repeated failing tests')
+    controls.add_argument('--reserve-queue', action='store_true', help='select controls disjoint from all previous pins')
     controls.add_argument('--panel-one', dest='checked', action='store_const', const=1, default=0,
                           help='apply the two panel-one control substitutions')
     controls.add_argument('--panel-two', dest='checked', action='store_const', const=2,
@@ -176,8 +181,8 @@ if __name__ == '__main__':
     controls.add_argument('--overlap-reserves', dest='checked', action='store_const', const=7,
                           help='also replace the MiMo task that overlapped a local benchmark')
     args = parser.parse_args()
-    if args.fresh_queue or args.disjoint_queue:
-        encoded = fresh_queue(args.archive, disjoint=args.disjoint_queue)
+    if args.fresh_queue or args.disjoint_queue or args.reserve_queue:
+        encoded = fresh_queue(args.archive, disjoint=args.disjoint_queue, reserves=args.reserve_queue)
     else:
         encoded = manifest(args.archive, checked=args.checked)
     with args.output.open('xb') as out:
