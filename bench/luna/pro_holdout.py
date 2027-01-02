@@ -41,12 +41,8 @@ EXCLUDE = re.compile(r'auth|secur|password|credential|encrypt|decrypt|token|cert
                      r'cryptograph|sandbox|secret|xss|cve-|bypass|firewall|scann|payload', re.I)
 
 
-def manifest(archive, *, checked=0):
+def load_tasks(archive):
     prefix = f'SWE-bench_Pro-os-{REV}/v2/tasks/'
-    images = json.loads(Path(__file__).with_name('pro_images.json').read_bytes())
-    prior = sorted([*PRO, CALIBRATION])
-    panels = [[], [], []]
-    seen = set()
     tasks = {}
     with tarfile.open(archive, 'r|gz') as source:
         for member in source:
@@ -55,8 +51,58 @@ def manifest(archive, *, checked=0):
             task, name = member.name.removeprefix(prefix).split('/', 1)
             if not name.startswith('solution/'):
                 tasks.setdefault(task, {})[name] = source.extractfile(member).read()
-    if len(tasks) != 642 or not set(prior).issubset(tasks):
+    if len(tasks) != 642 or not {*PRO, CALIBRATION}.issubset(tasks):
         raise ValueError('wrong Pro V2 pool')
+    return tasks
+
+
+def pinned_entry(task, files, images):
+    config = tomllib.loads(files['task.toml'].decode())
+    image = config['environment']['docker_image']
+    if config['agent']['network_mode'] != 'no-network' or image != 'ghcr.io/scaleapi/swe-bench_pro-v2:' + task:
+        raise ValueError(f'unexpected task: {task}')
+    return dict(task=task, image=f'{image}@{images[task]}',
+                hashes={name: sha256(data).hexdigest() for name, data in files.items()})
+
+
+def fresh_queue(archive):
+    tasks = load_tasks(archive)
+    images = json.loads(Path(__file__).with_name('pro_fresh_images.json').read_bytes())
+    prior = set(json.loads(Path(__file__).with_name('pro_images.json').read_bytes()))
+    prior.update([*PRO, CALIBRATION])
+    # Prior exclusions without a published image pin.
+    prior.update(t for t in tasks if t.startswith(('instance_ansible__ansible-1ee70fc2',
+                                                  'instance_qutebrowser__qutebrowser-473a15f7',
+                                                  'instance_qutebrowser__qutebrowser-e15d2663')))
+    seen = set()
+    queue = []
+    for task in sorted(prior) + sorted(images, key=lambda t: sha256((SEED + t).encode()).digest()):
+        files = tasks[task]
+        tests = json.loads(files['tests/config.json'])
+        fixes = frozenset(pro_test_names(tests['fail_to_pass']))
+        keys = {('prompt', files['instruction.md']), ('patch', files['tests/test_patch.patch']), ('fixes', fixes)}
+        if task in prior:
+            seen.update(keys)
+            continue
+        if seen & keys:
+            continue
+        seen.update(keys)
+        regressions = pro_test_names(tests['pass_to_pass'])
+        if EXCLUDE.search(files['instruction.md'].decode()) or not fixes or not regressions or fixes & regressions:
+            raise ValueError(f'unexpected task: {task}')
+        queue.append(pinned_entry(task, files, images))
+    encoded = json.dumps(dict(rev=REV, seed=SEED, queue=queue), sort_keys=True, indent=2).encode()
+    if sha256(encoded).hexdigest() != '54c42376781043cecde8dc766af366e3a1c3ba7dc0d1a9fecd5e7749ebae70fa':
+        raise ValueError('Pro V2 control queue differs from the frozen selection')
+    return encoded
+
+
+def manifest(archive, *, checked=0):
+    tasks = load_tasks(archive)
+    images = json.loads(Path(__file__).with_name('pro_images.json').read_bytes())
+    prior = sorted([*PRO, CALIBRATION])
+    panels = [[], [], []]
+    seen = set()
     for repo in REPOS:
         pool = [task for task in tasks.keys() - prior if task.startswith(f'instance_{repo}-')]
         replacements = [(panel, slot) for panel, changes in SUBSTITUTIONS[:checked]
@@ -77,15 +123,10 @@ def manifest(archive, *, checked=0):
                 continue  # All 364 intended failures were setup errors.
             if checked >= 5 and task.startswith('instance_element-hq__element-web-6205c704'):
                 continue  # Pristine output omitted eight required tests.
-            config = tomllib.loads(files['task.toml'].decode())
-            image = config['environment']['docker_image']
-            if (config['agent']['network_mode'] != 'no-network' or
-                    image != 'ghcr.io/scaleapi/swe-bench_pro-v2:' + task or prompt in seen):
+            if prompt in seen:
                 raise ValueError(f'unexpected task: {task}')
             seen.add(prompt)
-            hashes = {name: sha256(data).hexdigest() for name, data in files.items()}
-            pinned = f'{image}@{images[task]}'
-            entry = dict(repo=repo, task=task, image=pinned, hashes=hashes)
+            entry = dict(repo=repo, **pinned_entry(task, files, images))
             if selected >= 12:
                 panel, slot = replacements[selected - 12]
                 entry['replaces'] = panels[panel][slot]['task']
@@ -109,6 +150,7 @@ if __name__ == '__main__':
     parser.add_argument('archive', type=Path)
     parser.add_argument('output', type=Path)
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument('--fresh-queue', action='store_true', help='select unused controls, not scored panels')
     controls.add_argument('--panel-one', dest='checked', action='store_const', const=1, default=0,
                           help='apply the two panel-one control substitutions')
     controls.add_argument('--panel-two', dest='checked', action='store_const', const=2,
@@ -124,7 +166,7 @@ if __name__ == '__main__':
     controls.add_argument('--overlap-reserves', dest='checked', action='store_const', const=7,
                           help='also replace the MiMo task that overlapped a local benchmark')
     args = parser.parse_args()
-    encoded = manifest(args.archive, checked=args.checked)
+    encoded = fresh_queue(args.archive) if args.fresh_queue else manifest(args.archive, checked=args.checked)
     with args.output.open('xb') as out:
         out.write(encoded)
     print(sha256(encoded).hexdigest())

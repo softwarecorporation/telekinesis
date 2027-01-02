@@ -145,6 +145,13 @@ Use `--overlap-reserves` to keep those replacements and substitute `be43cd25`
 for panel one's slot 13. An offline benchmark ran on the same host during FX's
 MiMo attempt. Exclude all four attempts from that slot.
 
+Use `--fresh-queue` with the same archive to prepare separate offline controls
+for a new candidate. In seeded order, reject a task if its prompt, test patch
+or set of tests to fix matches any of 93 prior tasks or a task already selected.
+That leaves 69 of the [74 pinned candidates](pro_fresh_images.json): 37 qutebrowser,
+20 Ansible and 12 OpenLibrary. This queue has no scores. Verify both controls
+and freeze the actual panels before sending any prompts to clients.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows
 against the manifest used for that run. For the panel-one replacements, use:
