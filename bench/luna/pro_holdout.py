@@ -22,6 +22,10 @@ GLM_OVERLAP_SHA = '8cccd0f9e89c2d90c7062bb78d26d7a1a31746d8889dded5f37ea3b4fb2c3
 OVERLAP_SHA = '6e89bc57d0b4f158bde8a0047644bed3bc073008c93caab6c85bec212566d284'
 FROZEN_MANIFESTS = (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA, PANEL_THREE_SHA, RELAY_SHA,
                     RATE_LIMIT_SHA, GLM_OVERLAP_SHA, OVERLAP_SHA)
+FRESH_SHA = '54c42376781043cecde8dc766af366e3a1c3ba7dc0d1a9fecd5e7749ebae70fa'
+DISJOINT_SHA = '07f0a595d685bc62f8c05123d387d4a8e0b5b38e3b6280f2bf0d001064a35b2b'
+RESERVE_SHA = '78e5d7547e1515cb0369fe4533e77b1091209c327c9c8801a1e81a3492f7d5a0'
+CONTROL_QUEUES = (FRESH_SHA, DISJOINT_SHA, RESERVE_SHA)
 SUBSTITUTIONS = (
     (0, {'element-hq__element-web': [2], 'internetarchive__openlibrary': [11]}),
     (1, {'element-hq__element-web': [1], 'NodeBB__NodeBB': [12, 15]}),
@@ -68,15 +72,15 @@ def pinned_entry(task, files, images):
 def fresh_queue(archive, *, disjoint=False, reserves=False):
     tasks = load_tasks(archive)
     images = json.loads(Path(__file__).with_name('pro_fresh_images.json').read_bytes())
-    expected = '54c42376781043cecde8dc766af366e3a1c3ba7dc0d1a9fecd5e7749ebae70fa'
+    expected = FRESH_SHA
     if disjoint or reserves:
         images.update(json.loads(Path(__file__).with_name('pro_web_images.json').read_bytes()))
-        expected = '07f0a595d685bc62f8c05123d387d4a8e0b5b38e3b6280f2bf0d001064a35b2b'
+        expected = DISJOINT_SHA
     prior = set(json.loads(Path(__file__).with_name('pro_images.json').read_bytes()))
     if reserves:
         prior.update(images)
         images = json.loads(Path(__file__).with_name('pro_reserve_images.json').read_bytes())
-        expected = '78e5d7547e1515cb0369fe4533e77b1091209c327c9c8801a1e81a3492f7d5a0'
+        expected = RESERVE_SHA
     prior.update([*PRO, CALIBRATION])
     # Prior exclusions without a published image pin.
     prior.update(t for t in tasks if t.startswith(('instance_ansible__ansible-1ee70fc2',

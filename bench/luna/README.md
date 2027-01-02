@@ -172,6 +172,11 @@ against the manifest used for that run. For the panel-one replacements, use:
 python3 -B bench/luna/pro_control.py pro-checked.json "$task" pristine/output.json reference/output.json
 ```
 
+For offline controls, replace `pro-checked.json` with the file produced by
+`--fresh-queue`, `--disjoint-queue` or `--reserve-queue`. The checker accepts
+only pristine and reference reports for these queues. Candidate patches and
+client rotations require a frozen panel manifest.
+
 The check requires at least one observed failure on the pristine checkout,
 all preservation tests passing on both checkouts and every required test passing
 on the reference. It counts repeated display names once when all rows agree.

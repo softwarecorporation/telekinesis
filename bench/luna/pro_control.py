@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from official_grade import pro_test_names, pro_test_statuses
-from pro_holdout import FROZEN_MANIFESTS
+from pro_holdout import CONTROL_QUEUES, FROZEN_MANIFESTS
 
 
 def redis_files(base, incremental):
@@ -232,9 +232,15 @@ if __name__ == '__main__':
     if args.generation and not args.candidate:
         parser.error('--generation requires --candidate')
     data = args.manifest.read_bytes()
-    if sha256(data).hexdigest() not in FROZEN_MANIFESTS:
-        parser.error('expected the frozen Pro V2 manifest')
-    tasks = {e['task']: (i, e) for panel in json.loads(data)['panels'] for i, e in enumerate(panel)}
+    digest = sha256(data).hexdigest()
+    if digest in CONTROL_QUEUES:
+        if args.candidate or args.summaries:
+            parser.error('control queues only support pristine and reference reports')
+        tasks = {e['task']: (None, e) for e in json.loads(data)['queue']}
+    elif digest in FROZEN_MANIFESTS:
+        tasks = {e['task']: (i, e) for panel in json.loads(data)['panels'] for i, e in enumerate(panel)}
+    else:
+        parser.error('expected a frozen Pro V2 manifest or control queue')
     config = (args.task / 'tests/config.json').read_bytes()
     index, entry = tasks.get(args.task.name, (None, None))
     if not entry or sha256(config).hexdigest() != entry['hashes']['tests/config.json']:
