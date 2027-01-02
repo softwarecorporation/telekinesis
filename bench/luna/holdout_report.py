@@ -1,6 +1,7 @@
 """Score complete, independently replayed GLM panels from a single run directory."""
 
 import argparse
+from decimal import Decimal
 from hashlib import sha256
 import json
 import math
@@ -113,8 +114,13 @@ def summarize(panels, rows):
                 raise ValueError(f'invalid {field}: {key}')
         by_pair[key] = row
     reports = []
+    seen = set()
     for panel in panels:
         tasks = [entry['task'] for entry in panel]
+        for task in tasks:
+            if task in seen:
+                raise ValueError(f'duplicate task: {task}')
+            seen.add(task)
         missing = sum((task, client) not in by_pair for task in tasks for client in CLIENTS)
         if missing:
             reports.append(dict(missing=missing, qualifies=False))
@@ -123,11 +129,14 @@ def summarize(panels, rows):
         shared = [t for t in tasks if all(by_pair[t, c]['passed'] for c in CLIENTS)]
         medians = {}
         if shared:
-            for field in ('wall_s', 'peak_bytes'):
-                medians[field] = {c: median(by_pair[t, c][field] for t in shared) for c in CLIENTS}
+            medians['wall_s'] = {c: median(Decimal(str(by_pair[t, c]['wall_s'])) for t in shared)
+                                 for c in CLIENTS}
+            medians['peak_bytes'] = {c: median(by_pair[t, c]['peak_bytes'] for t in shared) for c in CLIENTS}
         lead = passes['tk'] - max(passes[c] for c in CLIENTS[1:])
-        qualifies = len(set(tasks)) >= 20 and bool(shared) and 100 * lead >= 5 * len(tasks) and all(
+        qualifies = len(tasks) >= 20 and bool(shared) and 100 * lead >= 5 * len(tasks) and all(
             5 * values['tk'] <= 4 * values[c] for values in medians.values() for c in CLIENTS[1:])
+        if shared:
+            medians['wall_s'] = {c: float(value) for c, value in medians['wall_s'].items()}
         report = dict(passes=passes, shared=len(shared), medians=medians, qualifies=qualifies)
         if OPA in tasks:
             # Never let an official false positive benefit either side of the comparison.

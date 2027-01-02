@@ -14,6 +14,27 @@ def replay_source(run, suite, task_name):
     return run / 'model.patch' if suite == 'deep' else run / 'reference' / task_name / 'agent/model.patch'
 
 
+def pro_test_names(names):
+    # Pro fixtures contain both lists and serialized Python lists of strings.
+    if isinstance(names, str):
+        names = ast.literal_eval(names)
+    if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
+        raise ValueError('expected a list of Pro test names')
+    return set(names)
+
+
+def pro_test_statuses(required, tests):
+    # Jest and Mocha can emit several cases with the same display name.
+    observed = {}
+    for test in tests:
+        name = test['name']
+        if name in required and observed.setdefault(name, test['status']) != test['status']:
+            raise ValueError(f'conflicting results for required test: {name}')
+    if missing := required - observed.keys():
+        raise ValueError(f'{len(missing)} required tests not reported')
+    return observed
+
+
 def required_tests(trial, suite):
     config = json.loads((Path(trial['task_id']['path']) / 'tests/config.json').read_text())
     if suite == 'deep':
@@ -21,12 +42,7 @@ def required_tests(trial, suite):
             raise RuntimeError('DeepSWE requires at least one fail-to-pass test')
         return {f'[{bucket}] {name.strip()}' for bucket in ('f2p', 'p2p')
                 for name in config[bucket + '_node_ids'] if name.strip()}
-    required = set()
-    for key in ('fail_to_pass', 'pass_to_pass'):
-        # Pro fixtures contain both lists and serialized lists of strings.
-        names = config[key]
-        required.update(ast.literal_eval(names) if isinstance(names, str) else names)
-    return required
+    return pro_test_names(config['fail_to_pass']) | pro_test_names(config['pass_to_pass'])
 
 
 def grade(task: Path, patch: Path, folder: Path, suite: str) -> bool:
@@ -115,9 +131,15 @@ def verified_trial(run: Path, suite: str, task_name: str, patch: bytes, *, tasks
         raise RuntimeError(f'Raw reward differs from trial: {root}')
     if reward:
         required = required_tests(trial, suite)
-        status = 'passed' if suite == 'deep' else 'PASSED'
-        passed = {t['name'] for t in tests if t['status'] == status}
-        # DeepSWE emits one row per required test. Pro also reports unrelated tests.
-        if not required or not required <= passed or (suite == 'deep' and len(tests) != len(required)):
+        if suite == 'pro':
+            try:
+                observed = pro_test_statuses(required, tests)
+            except ValueError as exc:
+                raise RuntimeError(f'Invalid Pro pass: {root}: {exc}') from exc
+            complete = all(status == 'PASSED' for status in observed.values())
+        else:
+            passed = {t['name'] for t in tests if t['status'] == 'passed'}
+            complete = passed == required and len(tests) == len(required)
+        if not required or not complete:
             raise RuntimeError(f'Pass without all required tests: {root}')
     return trial

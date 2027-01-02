@@ -87,6 +87,172 @@ the assertion failed. Other nonzero exits require investigation. The report
 checks the patch and test hashes, keeps official counts and medians unchanged,
 and withholds qualification if any official pass lacks a passing audit.
 
+### Separate SWE-bench Pro V2 selection
+
+Run `python3 -B bench/luna/pro_holdout.py pro.tar.gz pro.json` with the
+[pinned Pro archive](https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862).
+This offline command selects tasks only. It does not run clients or produce scores.
+
+Each panel has 20 distinct issues, four each from Element Web, Ansible, OpenLibrary,
+NodeBB and qutebrowser. The selector excludes the 12 prior Astra issues and
+OpenLibrary calibration, filters sensitive topics by keyword, and requires both
+tests that the fix must turn green and separate tests that must stay green. It deals
+each repository's seeded order across the three panels without replacement.
+The frozen digest covers the prompts, task configuration, verifier files and
+[Linux amd64 image digests](pro_images.json). Pull the full `image` reference
+including `@sha256:…`. Before inference, verify offline that the pristine checkout
+fails and the reference passes. Keep these panels separate from DeepSWE and Astra.
+
+Use `python3 -B bench/luna/pro_holdout.py pro.tar.gz pro-checked.json --panel-one`
+to reproduce the first panel after offline checks. Element `72a8f8f0` and OpenLibrary
+`0a90f9f0` omitted 2 and 14 required tests on the pristine checkout because imports
+failed. Before inference, each took the next eligible issue in its repository's
+seeded order after the original 12: `ecfd1736` and `fad4a40a`, respectively.
+Each replacement records the original ID in `replaces`. The other 58 slots stay
+unchanged. Never replace a task based on a model result.
+
+Use `--panel-two` instead to keep those replacements and apply three more.
+Pristine Element `fe14847b` and NodeBB `04998908` omitted 25 and 6 required
+tests respectively. NodeBB `76c6e302` failed a preservation test. In that order,
+their replacements are `8f3c8b35`, `84dfda59` and `70b4a0e2`. The selector skips
+Element reserve `27139ca6` because its pristine report omitted three tests.
+
+Use `--panel-three` to apply all control substitutions. Four pristine reports
+omitted required tests or returned setup errors. OpenLibrary `92db3454` also
+had an unexpected untracked configuration file. The replacements for slots
+42, 47, 49, 57 and 59 (zero-based across panels) are `dae13ac8`, `77658704`,
+`7c8dc180`, `35168ade` and `e34dfc68`. The selector skips qutebrowser reserve
+`473a15f7` because all 364 intended failures were setup errors.
+
+Use `--corrected-relay` for the MiMo run. The original relay stopped serving
+OpenCode after an internal summary. Slots 0 and 1 were exposed before the fix,
+so keep those attempts as diagnostics only. The next two verified Element
+reserves, `f63160f3` and `aeabf3b1`, take their slots and client order. Keep
+slots 2 through 59 unchanged. Do not rerun a client on an exposed task.
+
+Use `--rate-limit-reserves` to keep those substitutions and replace panel two's
+zero-based slots 3 and 5 after GLM returned HTTP 429. Exclude the entire
+interrupted quartet in each slot, including any completed edits. Element
+`18c03daa` and Ansible `bec27fb4` inherit the original client rotations. The
+selector skips `6205c704` because its pristine report omitted eight required tests.
+
+Use `--glm-overlap-reserves` to also replace panel two's slots 12 and 14. A copied
+driver started Codex on 14 while OpenCode was running on 12. Exclude both
+quartets. The next NodeBB tasks `4327a09d` and `8168c6c4` inherit those slots
+and rotations. Slot 12 replaces `84dfda59`, itself a control substitution.
+
+Use `--overlap-reserves` to keep those replacements and substitute `be43cd25`
+for panel one's slot 13. An offline benchmark ran on the same host during FX's
+MiMo attempt. Exclude all four attempts from that slot.
+
+Use `--fresh-queue` with the same archive to prepare separate offline controls
+for a new candidate. In seeded order, reject a task if its prompt, test patch
+or set of tests to fix matches any of 93 prior tasks or a task already selected.
+That leaves 69 of the [74 pinned candidates](pro_fresh_images.json): 37 qutebrowser,
+20 Ansible and 12 OpenLibrary. This queue has no scores. Verify both controls
+and freeze the actual panels before sending any prompts to clients.
+
+Use `--disjoint-queue` for stricter controls. Ten of those 69 candidates share
+at least one test to fix with a prior task or an earlier selection, even though
+their full sets differ. Exclude those ten and include the [20 pinned WebClients
+tasks](pro_web_images.json). The resulting 79 candidates have no overlapping
+tests to fix. Preservation tests may repeat. A pinned image alone does not
+establish that its pristine and reference runs meet the control requirements.
+
+Use `--reserve-queue` to reproduce [six additional controls](pro_reserve_images.json),
+two each from Ansible, Flipt and qutebrowser. Their 41 tests to fix are disjoint
+from one another and from all previously pinned candidates, including those
+excluded from the earlier queues. This leaves the original queue order intact.
+
+Use `--matched-panels` to reproduce three new panels of 20 tasks. Each has one
+Element Web, seven Ansible, four OpenLibrary and eight qutebrowser tasks. The
+selector deals each repository in seeded order across panels. All 60 bases are
+distinct and the 472 fail-to-pass names do not overlap. On pristine checkouts,
+358 failed (144, 78 and 136 by panel). The other 114 already passed on two
+Element Web tasks. Every task had at least one required failure and each
+reference passed all required checks.
+
+The pool includes unused tasks from the original third panel, along with the
+disjoint and reserve queues. Retire the original third panel if you use this
+selection. Never run both. Exclude interrupted controls, incomplete reports,
+setup errors, dirty baselines and repeated fixes. Neither Flipt reference passed,
+and only two clean NodeBB tasks remained for three panels. WebClients parser
+diagnostics do not qualify. These controls establish eligibility, not scores.
+
+Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
+line can mean either a failure or a test that never ran. Check the actual rows
+against the manifest used for that run. For the panel-one replacements, use:
+
+```sh
+python3 -B bench/luna/pro_control.py pro-checked.json "$task" pristine/output.json reference/output.json
+```
+
+For offline controls, replace `pro-checked.json` with the file produced by
+`--fresh-queue`, `--disjoint-queue` or `--reserve-queue`. The checker accepts
+only pristine and reference reports for these queues. Candidate patches and
+client rotations require a frozen panel manifest.
+
+The check requires at least one observed failure on the pristine checkout,
+all preservation tests passing on both checkouts and every required test passing
+on the reference. It counts repeated display names once when all rows agree.
+Conflicting, missing, skipped or errored required tests need review. This checks the test
+reports only; verify the image digest and clean starting commit separately.
+
+For WebClients, both pinned Jest parsers omit failures marked `✕`. Keep the
+pristine `run-script-stdout.txt` and `run-script-stderr.txt` beside `output.json`.
+To diagnose an omission, run:
+
+```sh
+python3 -B bench/luna/pro_jest.py "$archive" "$task_id" pristine reference/output.json
+```
+
+This replays the pinned parser twice in a temporary directory. The first run
+must reproduce the original report. Replacing only leading `✕` markers with
+`✗` must preserve every row and add only required failures matching the Jest
+failure count. The diagnostic neither changes the reward nor admits a task
+to a panel.
+
+For a completed patch, append `--candidate client/output.json` to the same
+`pro_control.py` command. For matched panels, also pass `--frozen-pristine selection/output.json`
+from the original control run. The fresh pristine run must reproduce each required
+test's status, even when the total number of failures matches.
+The `candidate` section lists fixes, regressions and remaining failures
+relative to the pristine run. A required test that passed before the edit and
+fails afterward counts as a regression even if the fixture labels it fail-to-pass.
+These diagnostics do not change the official reward.
+
+For a native run, also pass `--generation run/generation.json`. Keep `model.patch`
+beside that file and each `grade.json` beside its pristine or candidate `output.json`.
+The checker matches both reports to the pinned image, task and starting commit,
+checks the submitted patch and output hashes, and compares the official rewards
+and exit codes with the required tests. `verified_replay` names the client only
+after these checks pass.
+
+For two-turn native runs, add `--metrics` and keep `result.json` and
+`usage.jsonl` beside `generation.json`. The checker compares the recorded calls
+with the client ledger, requires both turns to finish within 600 seconds each
+without retries, and checks elapsed time and peak memory for consistency.
+`metrics.turns` lists the edit and review in order. Each entry reports elapsed
+seconds, request count and `provider_wall_s`, the sum of request durations
+including network time. That time is already part of `wall_s`.
+Compare the edit’s `last_cached_tokens` with the review’s `first_cached_tokens`
+to spot a drop in prompt reuse. These are provider counts for individual
+requests. A missing count is `null`, not zero. Neither count affects scoring.
+The checker cannot independently measure the original process or authenticate the logs.
+Only compare time and memory on tasks all four clients passed. A failed patch
+can have valid measurements without contributing to either median.
+
+Use `--summaries first/summary.json continuation/summary.json` to check the
+native client rotation for one task. Supply every summary in order, including
+the original attempt. Only a length cutoff can split the rotation. The next
+summary must start with the first untried client on the same commit. A complete
+rotation accounts for four attempts, not four passing patches. Keep each
+stopped client's `result.json`, `usage.jsonl` and `incomplete.patch` in its
+client directory beside the summary. The checker matches the partial patch
+and stop reason to the logs, including the final HTTP 200 for a length cutoff.
+With `--generation`, the submitted patch record must also match its row in
+the rotation.
+
 ## Reproduce the Luna comparison
 
 The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).
