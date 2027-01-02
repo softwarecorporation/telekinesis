@@ -3,10 +3,27 @@ import unittest
 
 from holdout_report import CLIENTS, summarize
 from official_grade import pro_test_names
-from pro_control import check_control, check_metrics, check_replay
+from pro_control import check_control, check_metrics, check_replay, check_rotation
 
 
 class ProTests(unittest.TestCase):
+    def test_native_continuations_cover_the_rotation_once(self):
+        order = ['codex', 'opencode', 'fx', 'tk']
+        head = 'a' * 40
+        rows = [dict(client=name, base_head=head, requests=3, apply_check=0, patch_sha256='b' * 64,
+                     completed=not reason, incomplete=bool(reason), stop_reason=reason)
+                for name, reason in zip(order, ['deadline', 'truncated', 'truncated', ''])]
+        first = dict(task='issue', base_head=head, order=order, clients=rows[:2], halted='truncated')
+        second = dict(first, order=order[2:], clients=rows[2:3])
+        last = dict(first, order=order[3:], clients=rows[3:], halted=None)
+        self.assertEqual(list(check_rotation('issue', 2, [first, second, last])), order)
+        for attempts in [[first, last], [first, second], [first, second, second, last],
+                         [dict(first, halted='plan'), second, last],
+                         [first, dict(second, base_head='c' * 40), last],
+                         [first, second, dict(last, clients=[dict(rows[-1], requests=0)])]]:
+            with self.subTest(attempts=attempts), self.assertRaises(ValueError):
+                check_rotation('issue', 2, attempts)
+
     def test_native_metrics_require_two_complete_turns_and_matching_usage(self):
         run = dict(client='tk', base_head='a' * 40, patch_sha256='b' * 64, apply_check=0,
                    completed=True, incomplete=False, stop_reason='', requests=2)

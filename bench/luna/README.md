@@ -165,6 +165,14 @@ It cannot independently measure the original process or authenticate the logs.
 Only compare time and memory on tasks all four clients passed. A failed patch
 can have valid measurements without contributing to either median.
 
+Use `--summaries first/summary.json continuation/summary.json` to check the
+native client rotation for one task. Supply every summary in order, including
+the original attempt. Only a length cutoff can split the rotation. The next
+summary must start with the first untried client on the same commit. A complete
+rotation accounts for four attempts, not four passing patches. Check cutoff
+records against the provider ledger separately. With `--generation`, the
+submitted patch record must also match its row in the rotation.
+
 ## Reproduce the Luna comparison
 
 The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).

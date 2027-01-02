@@ -11,6 +11,40 @@ from official_grade import pro_test_names, pro_test_statuses
 from pro_holdout import FROZEN_MANIFESTS
 
 
+def check_rotation(task, index, summaries):
+    order = ['fx', 'tk', 'codex', 'opencode']
+    start = index % len(order)
+    pending = order[start:] + order[:start]
+    attempts = {}
+    head = None
+    for summary in summaries:
+        rows = summary['clients']
+        if head is None:
+            head = summary['base_head']
+        if (summary['task'] != task or not re.fullmatch('[0-9a-f]{40}', head)
+                or summary['base_head'] != head or summary['order'] != pending or not rows
+                or [r['client'] for r in rows] != pending[:len(rows)]):
+            raise ValueError('mismatched task, base or client rotation')
+        for row in rows:
+            reason = row['stop_reason']
+            if (reason not in ('', 'deadline', 'client', 'truncated') or row['base_head'] != head
+                    or row['completed'] is not (reason == '') or row['incomplete'] is not bool(reason)
+                    or type(row['requests']) is not int or row['requests'] < 1
+                    or type(row['apply_check']) is not int
+                    or not re.fullmatch('[0-9a-f]{64}', row['patch_sha256'])):
+                raise ValueError('invalid native attempt')
+            attempts[row['client']] = row
+        pending = pending[len(rows):]
+        truncated = rows[-1]['stop_reason'] == 'truncated'
+        if (any(r['stop_reason'] == 'truncated' for r in rows[:-1])
+                or summary.get('halted') != ('truncated' if truncated else None)
+                or (pending and not truncated)):
+            raise ValueError('unexpected native halt')
+    if pending:
+        raise ValueError(f'missing clients: {pending}')
+    return attempts
+
+
 def check_control(config, pristine, reference, candidate=None):
     fixes = pro_test_names(config['fail_to_pass'])
     regressions = pro_test_names(config['pass_to_pass'])
@@ -117,6 +151,7 @@ if __name__ == '__main__':
     parser.add_argument('--candidate', type=Path, help='compare a completed patch against pristine output')
     parser.add_argument('--generation', type=Path, help='verify the submission and both replay records')
     parser.add_argument('--metrics', action='store_true', help='check native result.json and usage.jsonl beside generation')
+    parser.add_argument('--summaries', nargs='+', type=Path, help='native summary.json files in attempt order')
     args = parser.parse_args()
     if args.metrics and not args.generation:
         parser.error('--metrics requires --generation')
@@ -125,17 +160,22 @@ if __name__ == '__main__':
     data = args.manifest.read_bytes()
     if sha256(data).hexdigest() not in FROZEN_MANIFESTS:
         parser.error('expected the frozen Pro V2 manifest')
-    tasks = {e['task']: e for panel in json.loads(data)['panels'] for e in panel}
+    tasks = {e['task']: (i, e) for panel in json.loads(data)['panels'] for i, e in enumerate(panel)}
     config = (args.task / 'tests/config.json').read_bytes()
-    entry = tasks.get(args.task.name)
+    index, entry = tasks.get(args.task.name, (None, None))
     if not entry or sha256(config).hexdigest() != entry['hashes']['tests/config.json']:
         parser.error('unknown task or changed test configuration')
     pristine = args.pristine.read_bytes()
     candidate = args.candidate.read_bytes() if args.candidate else None
     counts = check_control(json.loads(config), json.loads(pristine), json.loads(args.reference.read_bytes()),
                            json.loads(candidate) if candidate is not None else None)
+    if args.summaries:
+        attempts = check_rotation(args.task.name, index, [json.loads(p.read_bytes()) for p in args.summaries])
+        counts['rotation'] = {name: row['stop_reason'] or 'completed' for name, row in attempts.items()}
     if args.generation:
         generation = json.loads(args.generation.read_bytes())
+        if args.summaries and not attempts[generation['client']].items() <= generation.items():
+            raise ValueError('generation differs from native summary')
         result = counts['candidate']
         check_replay(entry, generation, args.generation.with_name('model.patch').read_bytes(),
                      (json.loads(args.pristine.with_name('grade.json').read_bytes()), pristine),
