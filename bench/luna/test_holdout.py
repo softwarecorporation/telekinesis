@@ -3,7 +3,7 @@ import unittest
 
 from holdout_report import CLIENTS, summarize
 from official_grade import pro_test_names
-from pro_control import check_control, check_metrics, check_replay, check_rotation
+from pro_control import check_control, check_incomplete, check_metrics, check_replay, check_rotation
 
 
 class ProTests(unittest.TestCase):
@@ -23,6 +23,24 @@ class ProTests(unittest.TestCase):
                          [first, second, dict(last, clients=[dict(rows[-1], requests=0)])]]:
             with self.subTest(attempts=attempts), self.assertRaises(ValueError):
                 check_rotation('issue', 2, attempts)
+
+    def test_truncation_requires_the_original_partial_patch_and_cutoff_record(self):
+        run = dict(client='fx', base_head='a' * 40, patch_sha256=sha256(b'partial').hexdigest(),
+                   apply_check=0, completed=False, incomplete=True, stop_reason='truncated', requests=1)
+        call = dict(turn=1, request_sha256='b' * 64, http_status=200, finish=None, usage=None,
+                    retry=False, wall_s=90)
+        result = dict(run, ledger=[call], client_error=None, provider=True,
+                      turns=[dict(label='turn1', status='stopped', exit=1)])
+        usage = [dict(call, failed=True, reason='truncated')]
+        check_incomplete(run, result, usage, b'partial')
+        with self.assertRaises(ValueError):
+            check_incomplete(run, result, usage, b'')
+        with self.assertRaises(ValueError):
+            check_incomplete(run, result, [dict(usage[0], reason='plan')], b'partial')
+        for change in [dict(http_status=429), dict(retry=True), dict(finish='stop')]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_incomplete(run, dict(result, ledger=[dict(call, **change)]),
+                                 [dict(usage[0], **change)], b'partial')
 
     def test_native_metrics_require_two_complete_turns_and_matching_usage(self):
         run = dict(client='tk', base_head='a' * 40, patch_sha256='b' * 64, apply_check=0,

@@ -99,35 +99,64 @@ def check_replay(entry, generation, patch, pristine, candidate, passed):
         raise ValueError('grader used a different patch')
 
 
-def check_metrics(generation, result, usage):
+def check_ledger(generation, result, usage):
     for key in ('client', 'base_head', 'patch_sha256', 'apply_check', 'completed', 'incomplete', 'stop_reason'):
         if result[key] != generation[key] or type(result[key]) is not type(generation[key]):
             raise ValueError(f'mismatched client result: {key}')
+    reason = generation['stop_reason']
+    ledger = result['ledger']
+    if (result['client_error'] is not None or result['provider'] is not (reason == 'truncated')
+            or type(generation['requests']) is not int or not ledger
+            or generation['requests'] != len(ledger) or len(usage) != len(ledger)):
+        raise ValueError('invalid native ledger')
+    previous = 1
+    for i, (row, record) in enumerate(zip(ledger, usage), 1):
+        cutoff = i == len(ledger) and reason in ('deadline', 'truncated')
+        if (record != dict(row, failed=cutoff, reason=reason if cutoff else '')
+                or record['failed'] is not cutoff or row['retry'] is not False
+                or type(row['turn']) is not int or not previous <= row['turn'] <= 2
+                or type(row['wall_s']) not in (int, float) or not 0 <= row['wall_s'] <= 600
+                or not re.fullmatch('[0-9a-f]{64}', row['request_sha256'])):
+            raise ValueError('usage log differs from native ledger')
+        if cutoff:
+            if (row['http_status'] != (None if reason == 'deadline' else 200)
+                    or row['finish'] is not None or row['usage'] is not None):
+                raise ValueError('invalid provider cutoff')
+        elif (row['http_status'] != 200 or row['finish'] not in ('stop', 'tool_calls')
+              or not isinstance(row['usage'], dict)
+              or any(type(row['usage'].get(k)) is not int or row['usage'][k] <= 0
+                     for k in ('prompt_tokens', 'completion_tokens'))):
+            raise ValueError('invalid provider request')
+        previous = row['turn']
+
+
+def check_incomplete(attempt, result, usage, patch):
+    check_ledger(attempt, result, usage)
+    turns = result['turns']
+    if (attempt['stop_reason'] not in ('client', 'deadline', 'truncated')
+            or attempt['completed'] is not False or attempt['incomplete'] is not True
+            or sha256(patch).hexdigest() != attempt['patch_sha256']
+            or [t['label'] for t in turns] not in (['turn1'], ['turn1', 'turn2'])
+            or {row['turn'] for row in usage} != set(range(1, len(turns) + 1))
+            or any(t['status'] != 'completed' or t['exit'] != 0 for t in turns[:-1])
+            or turns[-1]['status'] not in ('failed', 'stopped')
+            or type(turns[-1]['exit']) is not int or turns[-1]['exit'] == 0
+            or (attempt['stop_reason'] == 'deadline' and not turns[-1]['wall_s'] >= 600)):
+        raise ValueError('inconsistent incomplete attempt')
+
+
+def check_metrics(generation, result, usage):
+    check_ledger(generation, result, usage)
     turns = result['turns']
     wall = result['client_wall_s']
     launch, peak = result['memory_peak_at_launch_bytes'], result['memory_peak_bytes']
-    if (result['client_error'] is not None or result['provider'] is not False
+    if (generation['stop_reason'] or generation['completed'] is not True or generation['incomplete'] is not False
             or type(result['git_before_peak']) is not int or result['git_before_peak'] != 0
             or type(launch) is not int or type(peak) is not int or not 0 < launch <= peak
             or type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0
             or [t['label'] for t in turns] != ['turn1', 'turn2']):
         raise ValueError('invalid native measurement')
     ledger = result['ledger']
-    if (type(generation['requests']) is not int or generation['requests'] != len(ledger)
-            or usage != [dict(row, failed=False, reason='') for row in ledger]
-            or any(record['failed'] is not False or record['retry'] is not False for record in usage)):
-        raise ValueError('usage log differs from native ledger')
-    previous = 1
-    for row in ledger:
-        if (type(row['turn']) is not int or not previous <= row['turn'] <= 2
-                or row['http_status'] != 200 or row['retry'] is not False
-                or row['finish'] not in ('stop', 'tool_calls') or not isinstance(row['usage'], dict)
-                or any(type(row['usage'].get(k)) is not int or row['usage'][k] <= 0
-                       for k in ('prompt_tokens', 'completion_tokens'))
-                or type(row['wall_s']) not in (int, float) or not 0 <= row['wall_s'] <= 600
-                or not re.fullmatch('[0-9a-f]{64}', row['request_sha256'])):
-            raise ValueError('invalid provider request')
-        previous = row['turn']
     for index, turn in enumerate(turns, 1):
         calls = [row for row in ledger if row['turn'] == index]
         if (not calls or calls[-1]['finish'] != 'stop' or turn['status'] != 'completed'
@@ -170,7 +199,15 @@ if __name__ == '__main__':
     counts = check_control(json.loads(config), json.loads(pristine), json.loads(args.reference.read_bytes()),
                            json.loads(candidate) if candidate is not None else None)
     if args.summaries:
-        attempts = check_rotation(args.task.name, index, [json.loads(p.read_bytes()) for p in args.summaries])
+        summaries = [json.loads(p.read_bytes()) for p in args.summaries]
+        attempts = check_rotation(args.task.name, index, summaries)
+        for path, summary in zip(args.summaries, summaries):
+            for row in summary['clients']:
+                if row['incomplete']:
+                    cell = path.parent / row['client']
+                    check_incomplete(row, json.loads((cell / 'result.json').read_bytes()),
+                                     list(map(json.loads, (cell / 'usage.jsonl').read_bytes().splitlines())),
+                                     (cell / 'incomplete.patch').read_bytes())
         counts['rotation'] = {name: row['stop_reason'] or 'completed' for name, row in attempts.items()}
     if args.generation:
         generation = json.loads(args.generation.read_bytes())

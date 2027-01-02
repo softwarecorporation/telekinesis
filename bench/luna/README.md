@@ -169,9 +169,12 @@ Use `--summaries first/summary.json continuation/summary.json` to check the
 native client rotation for one task. Supply every summary in order, including
 the original attempt. Only a length cutoff can split the rotation. The next
 summary must start with the first untried client on the same commit. A complete
-rotation accounts for four attempts, not four passing patches. Check cutoff
-records against the provider ledger separately. With `--generation`, the
-submitted patch record must also match its row in the rotation.
+rotation accounts for four attempts, not four passing patches. Keep each
+stopped client's `result.json`, `usage.jsonl` and `incomplete.patch` in its
+client directory beside the summary. The checker matches the partial patch
+and stop reason to the logs, including the final HTTP 200 for a length cutoff.
+With `--generation`, the submitted patch record must also match its row in
+the rotation.
 
 ## Reproduce the Luna comparison
 
