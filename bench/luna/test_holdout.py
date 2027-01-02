@@ -1,11 +1,33 @@
+from hashlib import sha256
 import unittest
 
 from holdout_report import CLIENTS, summarize
 from official_grade import pro_test_names
-from pro_control import check_control
+from pro_control import check_control, check_replay
 
 
 class ProTests(unittest.TestCase):
+    def test_replay_binds_raw_results_to_the_completed_submission(self):
+        entry = dict(task='issue', image='image@sha256:abc')
+        head = 'a' * 40
+        digest = sha256(b'patch').hexdigest()
+        run = dict(entry, client='tk', base_head=head, patch_sha256=digest, apply_check=0,
+                   completed=True, incomplete=False, stop_reason='')
+        base = dict(entry, client='pristine', head=head, setup='ok', baseline_dirty=False, image_digest='abc',
+                    reward='0', test_exit=1, output_sha256=sha256(b'before').hexdigest())
+        grade = dict(base, client='tk', patch_sha256=digest, reward='1', test_exit=0,
+                     output_sha256=sha256(b'after').hexdigest())
+        pristine = base, b'before'
+        check_replay(entry, run, b'patch', pristine, (grade, b'after'), True)
+        for bad in [dict(grade, head='b' * 40), dict(grade, patch_sha256='other'),
+                    dict(grade, client='fx'), dict(grade, reward='0'), dict(grade, image_digest='def')]:
+            with self.subTest(grade=bad), self.assertRaises(ValueError):
+                check_replay(entry, run, b'patch', pristine, (bad, b'after'), True)
+        with self.assertRaises(ValueError):
+            check_replay(entry, run, b'patch', pristine, (grade, b'reference'), True)
+        with self.assertRaises(ValueError):
+            check_replay(entry, dict(run, completed=False), b'patch', pristine, (grade, b'after'), True)
+
     def test_serialized_test_lists_match_native_lists(self):
         for names in ([], ['suite::case[1]', 'other']):
             self.assertEqual(pro_test_names(repr(names)), set(names))

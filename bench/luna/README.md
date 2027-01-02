@@ -149,6 +149,13 @@ relative to the pristine run. A required test that passed before the edit and
 fails afterward counts as a regression even if the fixture labels it fail-to-pass.
 These diagnostics do not change the official reward.
 
+For a native run, also pass `--generation run/generation.json`. Keep `model.patch`
+beside that file and each `grade.json` beside its pristine or candidate `output.json`.
+The checker matches both reports to the pinned image, task and starting commit,
+checks the submitted patch and output hashes, and compares the official rewards
+and exit codes with the required tests. `verified_replay` names the client only
+after these checks pass. It does not verify timing or provider usage.
+
 ## Reproduce the Luna comparison
 
 The task selection follows the [upstream GLM-5.3-Flash benchmark](https://github.com/govijr/Pikachu/blob/4cc377dda40fdeae0a2eab71c732ecef7777f8ba/benchmarks/glm-5.3-flash/README.md).

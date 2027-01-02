@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from official_grade import pro_test_names, pro_test_statuses
 from pro_holdout import FROZEN_MANIFESTS
@@ -38,6 +39,31 @@ def check_control(config, pristine, reference, candidate=None):
     return counts
 
 
+def check_replay(entry, generation, patch, pristine, candidate, passed):
+    head = generation['base_head']
+    client = generation['client']
+    digest = sha256(patch).hexdigest()
+    if (generation['completed'] is not True or generation['incomplete'] is not False
+            or generation['stop_reason'] != '' or type(generation['apply_check']) is not int
+            or generation['apply_check'] != 0
+            or generation['task'] != entry['task'] or generation['image'] != entry['image']
+            or client not in ('tk', 'codex', 'opencode', 'fx') or not re.fullmatch('[0-9a-f]{40}', head)
+            or generation['patch_sha256'] != digest):
+        raise ValueError('incomplete or mismatched generation')
+    for name, (grade, output), success in [('pristine', pristine, False), (client, candidate, passed)]:
+        if (grade['setup'] != 'ok' or grade['baseline_dirty'] is not False
+                or grade['task'] != entry['task'] or grade['image'] != entry['image']
+                or grade['image_digest'] != entry['image'].split('@sha256:')[1]
+                or grade['head'] != head or grade['client'] != name
+                or grade['output_sha256'] != sha256(output).hexdigest()
+                or grade['reward'] != ('1' if success else '0')
+                or type(grade['test_exit']) is not int
+                or grade['test_exit'] != (0 if success else 1)):
+            raise ValueError(f'{name}: mismatched replay or verdict')
+    if candidate[0]['patch_sha256'] != digest:
+        raise ValueError('grader used a different patch')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
@@ -45,7 +71,10 @@ if __name__ == '__main__':
     parser.add_argument('pristine', type=Path, help='pristine verifier output.json')
     parser.add_argument('reference', type=Path, help='reference verifier output.json')
     parser.add_argument('--candidate', type=Path, help='compare a completed patch against pristine output')
+    parser.add_argument('--generation', type=Path, help='verify the submission and both replay records')
     args = parser.parse_args()
+    if args.generation and not args.candidate:
+        parser.error('--generation requires --candidate')
     data = args.manifest.read_bytes()
     if sha256(data).hexdigest() not in FROZEN_MANIFESTS:
         parser.error('expected the frozen Pro V2 manifest')
@@ -54,7 +83,16 @@ if __name__ == '__main__':
     entry = tasks.get(args.task.name)
     if not entry or sha256(config).hexdigest() != entry['hashes']['tests/config.json']:
         parser.error('unknown task or changed test configuration')
-    counts = check_control(json.loads(config), json.loads(args.pristine.read_bytes()),
-                           json.loads(args.reference.read_bytes()),
-                           json.loads(args.candidate.read_bytes()) if args.candidate else None)
+    pristine = args.pristine.read_bytes()
+    candidate = args.candidate.read_bytes() if args.candidate else None
+    counts = check_control(json.loads(config), json.loads(pristine), json.loads(args.reference.read_bytes()),
+                           json.loads(candidate) if candidate is not None else None)
+    if args.generation:
+        generation = json.loads(args.generation.read_bytes())
+        result = counts['candidate']
+        check_replay(entry, generation, args.generation.with_name('model.patch').read_bytes(),
+                     (json.loads(args.pristine.with_name('grade.json').read_bytes()), pristine),
+                     (json.loads(args.candidate.with_name('grade.json').read_bytes()), candidate),
+                     not result['regressed'] and not result['still_failing'])
+        counts['verified_replay'] = generation['client']
     print(json.dumps(dict(task=args.task.name, **counts)))
