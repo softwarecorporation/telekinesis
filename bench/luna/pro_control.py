@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from official_grade import pro_test_names, pro_test_statuses
-from pro_holdout import CONTROL_QUEUES, FROZEN_MANIFESTS
+from pro_holdout import CONTROL_QUEUES, FROZEN_MANIFESTS, MATCHED_SHA
 
 
 def redis_files(base, incremental):
@@ -82,7 +82,7 @@ def check_rotation(task, index, summaries):
     return attempts
 
 
-def check_control(config, pristine, reference, candidate=None):
+def check_control(config, pristine, reference, candidate=None, *, frozen_pristine=None):
     fixes = pro_test_names(config['fail_to_pass'])
     regressions = pro_test_names(config['pass_to_pass'])
     if not fixes or not regressions or fixes & regressions:
@@ -95,6 +95,11 @@ def check_control(config, pristine, reference, candidate=None):
                 continue
             raise ValueError(f'{label}: unexpected {status} for {name}')
         if label == 'pristine':
+            if frozen_pristine is not None:
+                frozen = pro_test_statuses(required, frozen_pristine['tests'])
+                for name, status in observed.items():
+                    if frozen[name] != status:
+                        raise ValueError(f'pristine drift for {name}: {frozen[name]} -> {status}')
             failed = {name for name in fixes if observed[name] == 'FAILED'}
             if not failed:
                 raise ValueError('pristine already passes every required test')
@@ -226,6 +231,7 @@ if __name__ == '__main__':
     parser.add_argument('task', type=Path, help='directory containing tests/config.json')
     parser.add_argument('pristine', type=Path, help='pristine verifier output.json')
     parser.add_argument('reference', type=Path, help='reference verifier output.json')
+    parser.add_argument('--frozen-pristine', type=Path, help='original pristine output.json from task selection')
     parser.add_argument('--candidate', type=Path, help='compare a completed patch against pristine output')
     parser.add_argument('--generation', type=Path, help='verify the submission and both replay records')
     parser.add_argument('--metrics', action='store_true', help='check native result.json and usage.jsonl beside generation')
@@ -237,6 +243,8 @@ if __name__ == '__main__':
         parser.error('--generation requires --candidate')
     data = args.manifest.read_bytes()
     digest = sha256(data).hexdigest()
+    if digest == MATCHED_SHA and args.candidate and not args.frozen_pristine:
+        parser.error('matched candidates require --frozen-pristine')
     if digest in CONTROL_QUEUES:
         if args.candidate or args.summaries:
             parser.error('control queues only support pristine and reference reports')
@@ -252,7 +260,8 @@ if __name__ == '__main__':
     pristine = args.pristine.read_bytes()
     candidate = args.candidate.read_bytes() if args.candidate else None
     counts = check_control(json.loads(config), json.loads(pristine), json.loads(args.reference.read_bytes()),
-                           json.loads(candidate) if candidate is not None else None)
+                           json.loads(candidate) if candidate is not None else None,
+                           frozen_pristine=json.loads(args.frozen_pristine.read_bytes()) if args.frozen_pristine else None)
     if args.summaries:
         summaries = [json.loads(p.read_bytes()) for p in args.summaries]
         attempts = check_rotation(args.task.name, index, summaries)

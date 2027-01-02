@@ -181,7 +181,9 @@ class ProTests(unittest.TestCase):
                                for n in 'abcde'])
 
         controls = config, report('ab'), report('')
-        self.assertEqual(check_control(*controls, report('bcd'))['candidate'],
+        with self.assertRaisesRegex(ValueError, 'pristine drift'):
+            check_control(*controls, report('bcd'), frozen_pristine=report('ac'))
+        self.assertEqual(check_control(*controls, report('bcd'), frozen_pristine=report('ab'))['candidate'],
                          dict(fixed=['a'], regressed=['c', 'd'], still_failing=['b'], preserved=1))
         candidate = report('')
         candidate['tests'][0]['status'] = 'ERROR'

@@ -167,8 +167,10 @@ excluded from the earlier queues. This leaves the original queue order intact.
 Use `--matched-panels` to reproduce three new panels of 20 tasks. Each has one
 Element Web, seven Ansible, four OpenLibrary and eight qutebrowser tasks. The
 selector deals each repository in seeded order across panels. All 60 bases are
-distinct and the 472 tests to fix do not overlap. Each pristine report showed
-at least one required failure and each reference passed all required checks.
+distinct and the 472 fail-to-pass names do not overlap. On pristine checkouts,
+358 failed (144, 78 and 136 by panel). The other 114 already passed on two
+Element Web tasks. Every task had at least one required failure and each
+reference passed all required checks.
 
 The pool includes unused tasks from the original third panel, along with the
 disjoint and reserve queues. Retire the original third panel if you use this
@@ -211,7 +213,10 @@ failure count. The diagnostic neither changes the reward nor admits a task
 to a panel.
 
 For a completed patch, append `--candidate client/output.json` to the same
-`pro_control.py` command. The `candidate` section lists fixes, regressions and remaining failures
+`pro_control.py` command. For matched panels, also pass `--frozen-pristine selection/output.json`
+from the original control run. The fresh pristine run must reproduce each required
+test's status, even when the total number of failures matches.
+The `candidate` section lists fixes, regressions and remaining failures
 relative to the pristine run. A required test that passed before the edit and
 fails afterward counts as a regression even if the fixture labels it fail-to-pass.
 These diagnostics do not change the official reward.
