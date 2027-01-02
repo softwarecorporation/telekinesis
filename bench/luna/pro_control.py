@@ -10,6 +10,22 @@ import re
 from official_grade import pro_test_names, pro_test_statuses
 from pro_holdout import FROZEN_MANIFESTS
 
+# These NodeBB images ship untracked Redis state. Both replays must attest it.
+NODEBB_BASELINES = {
+    '785ae39ed1b1bcca2fc540413c17cabc8ff9a815149bb5af8f7aef62ce910d14': (
+        '163c977d2f4891fa7c4372b9f6a686b1fa34350f', {
+            'appendonlydir/appendonly.aof.1.base.rdb': 'deaa8a0704e057318fb047e8cf19dee9f646e60fd0d1c46d51f45a50daf36750',
+            'appendonlydir/appendonly.aof.1.incr.aof': '6c369ed56a31a50807e3055ed90bf438533e1a6d80d8e481c42fdb1050203350',
+            'appendonlydir/appendonly.aof.manifest': 'ca465c5845ad4d4c0a2b4cda8853efeb9423cb4242a4eaaa5ecbaa00a4e75492',
+        }),
+    'b150ab8cdbbd7617d19301677c5d11e565e5665d39f2fc8da4d528e6d513e030': (
+        '6ecc791db9bfbb2a22e113e4630071da87ce3c1e', {
+            'appendonlydir/appendonly.aof.1.base.rdb': 'fff1e1d616fc15d6842f80166334cf0634528c5d9eedd6d52392c63c851e5871',
+            'appendonlydir/appendonly.aof.1.incr.aof': 'a9a115bcc90f228b3f915967983e76895c412ed2269dcdba3e9312de2242c63a',
+            'appendonlydir/appendonly.aof.manifest': 'ca465c5845ad4d4c0a2b4cda8853efeb9423cb4242a4eaaa5ecbaa00a4e75492',
+        }),
+}
+
 
 def check_rotation(task, index, summaries):
     order = ['fx', 'tk', 'codex', 'opencode']
@@ -85,10 +101,13 @@ def check_replay(entry, generation, patch, pristine, candidate, passed):
             or client not in ('tk', 'codex', 'opencode', 'fx') or not re.fullmatch('[0-9a-f]{40}', head)
             or generation['patch_sha256'] != digest):
         raise ValueError('incomplete or mismatched generation')
+    image_digest = entry['image'].split('@sha256:')[1]
+    expected_head, files = NODEBB_BASELINES.get(image_digest, (head, {}))
     for name, (grade, output), success in [('pristine', pristine, False), (client, candidate, passed)]:
-        if (grade['setup'] != 'ok' or grade['baseline_dirty'] is not False
+        if (grade['setup'] != 'ok' or grade['baseline_dirty'] is not bool(files)
+                or head != expected_head or grade.get('baseline_files', {}) != files
                 or grade['task'] != entry['task'] or grade['image'] != entry['image']
-                or grade['image_digest'] != entry['image'].split('@sha256:')[1]
+                or grade['image_digest'] != image_digest
                 or grade['head'] != head or grade['client'] != name
                 or grade['output_sha256'] != sha256(output).hexdigest()
                 or grade['reward'] != ('1' if success else '0')

@@ -3,7 +3,7 @@ import unittest
 
 from holdout_report import CLIENTS, summarize
 from official_grade import pro_test_names
-from pro_control import check_control, check_incomplete, check_metrics, check_replay, check_rotation
+from pro_control import NODEBB_BASELINES, check_control, check_incomplete, check_metrics, check_replay, check_rotation
 
 
 class ProTests(unittest.TestCase):
@@ -90,7 +90,7 @@ class ProTests(unittest.TestCase):
                      output_sha256=sha256(b'after').hexdigest())
         pristine = base, b'before'
         check_replay(entry, run, b'patch', pristine, (grade, b'after'), True)
-        for bad in [dict(grade, head='b' * 40), dict(grade, patch_sha256='other'),
+        for bad in [dict(grade, head='b' * 40), dict(grade, patch_sha256='other'), dict(grade, baseline_dirty=True),
                     dict(grade, client='fx'), dict(grade, reward='0'), dict(grade, image_digest='def')]:
             with self.subTest(grade=bad), self.assertRaises(ValueError):
                 check_replay(entry, run, b'patch', pristine, (bad, b'after'), True)
@@ -98,6 +98,20 @@ class ProTests(unittest.TestCase):
             check_replay(entry, run, b'patch', pristine, (grade, b'reference'), True)
         with self.assertRaises(ValueError):
             check_replay(entry, dict(run, completed=False), b'patch', pristine, (grade, b'after'), True)
+
+        for image_digest, (head, files) in NODEBB_BASELINES.items():
+            entry = dict(entry, image='image@sha256:' + image_digest)
+            submission = dict(run, **entry, base_head=head)
+            receipt = dict(entry, head=head, image_digest=image_digest, baseline_dirty=True, baseline_files=files)
+            before, after = dict(base, **receipt), dict(grade, **receipt)
+            check_replay(entry, submission, b'patch', (before, b'before'), (after, b'after'), True)
+            for change in [dict(baseline_dirty=False, baseline_files={}), dict(baseline_files={}),
+                           dict(baseline_files=dict(files, unexpected='x')),
+                           dict(baseline_files={**files, next(iter(files)): '0' * 64})]:
+                with self.assertRaises(ValueError):
+                    check_replay(entry, submission, b'patch', (dict(before, **change), b'before'), (after, b'after'), True)
+                with self.assertRaises(ValueError):
+                    check_replay(entry, submission, b'patch', (before, b'before'), (dict(after, **change), b'after'), True)
 
     def test_serialized_test_lists_match_native_lists(self):
         for names in ([], ['suite::case[1]', 'other']):
