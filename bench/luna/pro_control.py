@@ -21,6 +21,10 @@ def redis_files(base, incremental):
 
 # These NodeBB images ship untracked Redis state. Both replays must attest it.
 NODEBB_BASELINES = {
+    '462fdee4f8ea9c200c4719e2bc890c190f356f6f874541c93f2883ab5683e60f': (
+        '754965b572f33bfd864e98e4805e1182c1960080', redis_files(
+            '7da0ab70f33b10d65d38330966c2e2b9a21e3f53c1cae5b522816f3f961162e0',
+            'ba8f0750fc86248f960fe63af67975c7bd1d73984968895ad343c0ee12f8e3f9')),
     '785ae39ed1b1bcca2fc540413c17cabc8ff9a815149bb5af8f7aef62ce910d14': (
         '163c977d2f4891fa7c4372b9f6a686b1fa34350f', redis_files(
             'deaa8a0704e057318fb047e8cf19dee9f646e60fd0d1c46d51f45a50daf36750',

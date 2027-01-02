@@ -136,6 +136,15 @@ interrupted quartet in each slot, including any completed edits. Element
 `18c03daa` and Ansible `bec27fb4` inherit the original client rotations. The
 selector skips `6205c704` because its pristine report omitted eight required tests.
 
+Use `--glm-overlap-reserves` to also replace panel two's slots 12 and 14. A copied
+driver started Codex on 14 while OpenCode was running on 12. Exclude both
+quartets. The next NodeBB tasks `4327a09d` and `8168c6c4` inherit those slots
+and rotations. Slot 12 replaces `84dfda59`, itself a control substitution.
+
+Use `--overlap-reserves` to keep those replacements and substitute `be43cd25`
+for panel one's slot 13. An offline benchmark ran on the same host during FX's
+MiMo attempt. Exclude all four attempts from that slot.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows
 against the manifest used for that run. For the panel-one replacements, use:
