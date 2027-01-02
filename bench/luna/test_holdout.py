@@ -224,6 +224,22 @@ class PanelTests(unittest.TestCase):
         self.rows[-2]['passed'] = True
         self.assertFalse(self.report()['qualifies'])
 
+    def test_exact_twenty_percent_time_cutoff(self):
+        for row in self.rows:
+            row['wall_s'] = 80.004 if row['client'] == 'tk' else 100.005
+        self.assertTrue(self.report()['qualifies'])
+        for row in self.rows:
+            if row['task'] == '18':
+                row['passed'] = False
+            late = int(row['task']) >= 9
+            if row['client'] == 'tk':
+                row['wall_s'] = 80.009 if late else 80.007
+            else:
+                row['wall_s'] = 100.011 if late else 100.009
+        self.assertTrue(self.report()['qualifies'])
+        self.rows[0]['wall_s'] = 80.008
+        self.assertFalse(self.report()['qualifies'])
+
     def test_only_four_way_successes_contribute_to_medians(self):
         for row in self.rows:
             if row['client'] == 'tk' and int(row['task']) >= 10:
