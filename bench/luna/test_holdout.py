@@ -42,6 +42,20 @@ class ProTests(unittest.TestCase):
                 check_incomplete(run, dict(result, ledger=[dict(call, **change)]),
                                  [dict(usage[0], **change)], b'partial')
 
+    def test_deadline_between_requests_keeps_the_last_successful_tool_call(self):
+        run = dict(client='codex', base_head='a' * 40, patch_sha256=sha256(b'').hexdigest(),
+                   apply_check=128, completed=False, incomplete=True, stop_reason='deadline', requests=1)
+        call = dict(turn=1, request_sha256='b' * 64, http_status=200, finish='tool_calls',
+                    usage=dict(prompt_tokens=50, completion_tokens=10), retry=False, wall_s=3)
+        turn = dict(label='turn1', status='stopped', exit=124, wall_s=600)
+        result = dict(run, ledger=[call], client_error=None, provider=False, turns=[turn])
+        usage = [dict(call, failed=False, reason='')]
+        check_incomplete(run, result, usage, b'')
+        with self.assertRaises(ValueError):
+            check_incomplete(run, dict(result, turns=[dict(turn, wall_s=599)]), usage, b'')
+        with self.assertRaises(ValueError):
+            check_incomplete(run, result, [dict(call, failed=True, reason='deadline')], b'')
+
     def test_native_metrics_require_two_complete_turns_and_matching_usage(self):
         run = dict(client='tk', base_head='a' * 40, patch_sha256='b' * 64, apply_check=0,
                    completed=True, incomplete=False, stop_reason='', requests=2)

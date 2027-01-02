@@ -111,7 +111,9 @@ def check_ledger(generation, result, usage):
         raise ValueError('invalid native ledger')
     previous = 1
     for i, (row, record) in enumerate(zip(ledger, usage), 1):
-        cutoff = i == len(ledger) and reason in ('deadline', 'truncated')
+        # The runner checks the deadline before appending another request.
+        cutoff = i == len(ledger) and (
+            reason == 'truncated' or (reason == 'deadline' and row['finish'] != 'tool_calls'))
         if (record != dict(row, failed=cutoff, reason=reason if cutoff else '')
                 or record['failed'] is not cutoff or row['retry'] is not False
                 or type(row['turn']) is not int or not previous <= row['turn'] <= 2
