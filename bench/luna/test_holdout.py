@@ -73,6 +73,18 @@ class ProTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_incomplete(run, result, [dict(call, failed=True, reason='deadline')], b'')
 
+        # A review timeout still requires a completed edit turn.
+        run = dict(run, requests=2)
+        edit = dict(turn, status='completed', exit=0, wall_s=4)
+        review = dict(turn, label='turn2')
+        ledger = [dict(call, finish='stop'), dict(call, turn=2)]
+        result = dict(result, turns=[edit, review], ledger=ledger, requests=2)
+        usage = [dict(row, failed=False, reason='') for row in ledger]
+        check_incomplete(run, result, usage, b'')
+        ledger[0]['finish'] = usage[0]['finish'] = 'tool_calls'
+        with self.assertRaisesRegex(ValueError, 'incomplete native turn 1'):
+            check_incomplete(run, result, usage, b'')
+
     def test_native_metrics_require_two_complete_turns_and_matching_usage(self):
         run = dict(client='tk', base_head='a' * 40, patch_sha256='b' * 64, apply_check=0,
                    completed=True, incomplete=False, stop_reason='', requests=3)
