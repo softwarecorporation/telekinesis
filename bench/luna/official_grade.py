@@ -132,7 +132,10 @@ def verified_trial(run: Path, suite: str, task_name: str, patch: bytes, *, tasks
     if reward:
         required = required_tests(trial, suite)
         if suite == 'pro':
-            observed = pro_test_statuses(required, tests)
+            try:
+                observed = pro_test_statuses(required, tests)
+            except ValueError as exc:
+                raise RuntimeError(f'Invalid Pro pass: {root}: {exc}') from exc
             complete = all(status == 'PASSED' for status in observed.values())
         else:
             passed = {t['name'] for t in tests if t['status'] == 'passed'}

@@ -131,10 +131,11 @@ reserves, `f63160f3` and `aeabf3b1`, take their slots and client order. Keep
 slots 2 through 59 unchanged. Do not rerun a client on an exposed task.
 
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
-line can mean either a failure or a test that never ran. Check the actual rows:
+line can mean either a failure or a test that never ran. Check the actual rows
+against the manifest used for that run. For the panel-one replacements, use:
 
 ```sh
-python3 -B bench/luna/pro_control.py pro.json "$task" pristine/output.json reference/output.json
+python3 -B bench/luna/pro_control.py pro-checked.json "$task" pristine/output.json reference/output.json
 ```
 
 The check requires at least one observed failure on the pristine checkout,
