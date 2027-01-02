@@ -15,10 +15,13 @@ REV = '66f92766bba642462d4bbe5479e83f91f9211862'
 MANIFEST_SHA = 'fb55281f78d431d9a12f9677ad68a8af2cb0a4a7919f603e72c0eec71186b84c'
 PANEL_ONE_SHA = '5193e90a52421d07f32b24953dd3d4330866ab3214e0e063f240e7d3ffd71e8e'
 PANEL_TWO_SHA = '1ad7729314d99783be8a3be3c6b33f7f50cbb0bdab0db5e0bba2452a844e2c45'
-FROZEN_MANIFESTS = (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA)
+PANEL_THREE_SHA = '8169a2622f2e232b7e37fc6ce3298a79f002d58c90361565d3934c63eb643a56'
+FROZEN_MANIFESTS = (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA, PANEL_THREE_SHA)
 SUBSTITUTIONS = (
     {'element-hq__element-web': [2], 'internetarchive__openlibrary': [11]},
     {'element-hq__element-web': [1], 'NodeBB__NodeBB': [12, 15]},
+    {'element-hq__element-web': [2], 'ansible__ansible': [7],
+     'internetarchive__openlibrary': [9], 'qutebrowser__qutebrowser': [17, 19]},
 )
 CALIBRATION = 'instance_internetarchive__openlibrary-00bec1e7c8f3272c469a58e1377df03f955ed478-v13642507b4fc1f8d234172bf8129942da2c2ca26'
 REPOS = ('element-hq__element-web', 'ansible__ansible', 'internetarchive__openlibrary',
@@ -61,6 +64,8 @@ def manifest(archive, *, checked=0):
                 continue
             if checked >= 2 and task.startswith('instance_element-hq__element-web-27139ca6'):
                 continue  # Pristine reserve omitted three required tests.
+            if checked >= 3 and task.startswith('instance_qutebrowser__qutebrowser-473a15f7'):
+                continue  # All 364 intended failures were setup errors.
             config = tomllib.loads(files['task.toml'].decode())
             image = config['environment']['docker_image']
             if (config['agent']['network_mode'] != 'no-network' or
@@ -97,6 +102,8 @@ if __name__ == '__main__':
                           help='apply the two panel-one control substitutions')
     controls.add_argument('--panel-two', dest='checked', action='store_const', const=2,
                           help='apply control substitutions through panel two')
+    controls.add_argument('--panel-three', dest='checked', action='store_const', const=3,
+                          help='apply control substitutions through panel three')
     args = parser.parse_args()
     encoded = manifest(args.archive, checked=args.checked)
     with args.output.open('xb') as out:

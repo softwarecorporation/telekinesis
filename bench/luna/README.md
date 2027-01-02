@@ -117,6 +117,13 @@ tests respectively. NodeBB `76c6e302` failed a preservation test. In that order,
 their replacements are `8f3c8b35`, `84dfda59` and `70b4a0e2`. The selector skips
 Element reserve `27139ca6` because its pristine report omitted three tests.
 
+Use `--panel-three` to apply all control substitutions. Four pristine reports
+omitted required tests or returned setup errors. OpenLibrary `92db3454` also
+had an unexpected untracked configuration file. The replacements for slots
+42, 47, 49, 57 and 59 (zero-based across panels) are `dae13ac8`, `77658704`,
+`7c8dc180`, `35168ade` and `e34dfc68`. The selector skips qutebrowser reserve
+`473a15f7` because all 364 intended failures were setup errors.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows:
 
