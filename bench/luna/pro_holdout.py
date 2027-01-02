@@ -16,12 +16,14 @@ MANIFEST_SHA = 'fb55281f78d431d9a12f9677ad68a8af2cb0a4a7919f603e72c0eec71186b84c
 PANEL_ONE_SHA = '5193e90a52421d07f32b24953dd3d4330866ab3214e0e063f240e7d3ffd71e8e'
 PANEL_TWO_SHA = '1ad7729314d99783be8a3be3c6b33f7f50cbb0bdab0db5e0bba2452a844e2c45'
 PANEL_THREE_SHA = '8169a2622f2e232b7e37fc6ce3298a79f002d58c90361565d3934c63eb643a56'
-FROZEN_MANIFESTS = (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA, PANEL_THREE_SHA)
+RELAY_SHA = '34b67f7e730945c1cd84d83dafac76150d6d015e702ed6aae26f6ea78aad7b65'
+FROZEN_MANIFESTS = (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA, PANEL_THREE_SHA, RELAY_SHA)
 SUBSTITUTIONS = (
-    {'element-hq__element-web': [2], 'internetarchive__openlibrary': [11]},
-    {'element-hq__element-web': [1], 'NodeBB__NodeBB': [12, 15]},
-    {'element-hq__element-web': [2], 'ansible__ansible': [7],
-     'internetarchive__openlibrary': [9], 'qutebrowser__qutebrowser': [17, 19]},
+    (0, {'element-hq__element-web': [2], 'internetarchive__openlibrary': [11]}),
+    (1, {'element-hq__element-web': [1], 'NodeBB__NodeBB': [12, 15]}),
+    (2, {'element-hq__element-web': [2], 'ansible__ansible': [7],
+         'internetarchive__openlibrary': [9], 'qutebrowser__qutebrowser': [17, 19]}),
+    (0, {'element-hq__element-web': [0, 1]}),
 )
 CALIBRATION = 'instance_internetarchive__openlibrary-00bec1e7c8f3272c469a58e1377df03f955ed478-v13642507b4fc1f8d234172bf8129942da2c2ca26'
 REPOS = ('element-hq__element-web', 'ansible__ansible', 'internetarchive__openlibrary',
@@ -50,7 +52,7 @@ def manifest(archive, *, checked=0):
         raise ValueError('wrong Pro V2 pool')
     for repo in REPOS:
         pool = [task for task in tasks.keys() - prior if task.startswith(f'instance_{repo}-')]
-        replacements = [(panel, slot) for panel, changes in enumerate(SUBSTITUTIONS[:checked])
+        replacements = [(panel, slot) for panel, changes in SUBSTITUTIONS[:checked]
                         for slot in changes.get(repo, [])]
         needed = 12 + len(replacements)
         selected = 0
@@ -104,6 +106,8 @@ if __name__ == '__main__':
                           help='apply control substitutions through panel two')
     controls.add_argument('--panel-three', dest='checked', action='store_const', const=3,
                           help='apply control substitutions through panel three')
+    controls.add_argument('--corrected-relay', dest='checked', action='store_const', const=4,
+                          help='also replace the two tasks exposed before the MiMo relay fix')
     args = parser.parse_args()
     encoded = manifest(args.archive, checked=args.checked)
     with args.output.open('xb') as out:

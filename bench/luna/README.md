@@ -124,6 +124,12 @@ had an unexpected untracked configuration file. The replacements for slots
 `7c8dc180`, `35168ade` and `e34dfc68`. The selector skips qutebrowser reserve
 `473a15f7` because all 364 intended failures were setup errors.
 
+Use `--corrected-relay` for the MiMo run. The original relay stopped serving
+OpenCode after an internal summary. Slots 0 and 1 were exposed before the fix,
+so keep those attempts as diagnostics only. The next two verified Element
+reserves, `f63160f3` and `aeabf3b1`, take their slots and client order. Keep
+slots 2 through 59 unchanged. Do not rerun a client on an exposed task.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows:
 
