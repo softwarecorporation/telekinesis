@@ -20,8 +20,9 @@ RELAY_SHA = '34b67f7e730945c1cd84d83dafac76150d6d015e702ed6aae26f6ea78aad7b65'
 RATE_LIMIT_SHA = '58bbac6255f6605076d51396543163a0d5e64c75ccea8f91d8b0d6acfb124674'
 GLM_OVERLAP_SHA = '8cccd0f9e89c2d90c7062bb78d26d7a1a31746d8889dded5f37ea3b4fb2c309b'
 OVERLAP_SHA = '6e89bc57d0b4f158bde8a0047644bed3bc073008c93caab6c85bec212566d284'
+MATCHED_SHA = '72e342065c26fefd89824d96f0e5a8ff37fb7d44131c76e301b993cd3b634979'
 FROZEN_MANIFESTS = (MANIFEST_SHA, PANEL_ONE_SHA, PANEL_TWO_SHA, PANEL_THREE_SHA, RELAY_SHA,
-                    RATE_LIMIT_SHA, GLM_OVERLAP_SHA, OVERLAP_SHA)
+                    RATE_LIMIT_SHA, GLM_OVERLAP_SHA, OVERLAP_SHA, MATCHED_SHA)
 FRESH_SHA = '54c42376781043cecde8dc766af366e3a1c3ba7dc0d1a9fecd5e7749ebae70fa'
 DISJOINT_SHA = '07f0a595d685bc62f8c05123d387d4a8e0b5b38e3b6280f2bf0d001064a35b2b'
 RESERVE_SHA = '78e5d7547e1515cb0369fe4533e77b1091209c327c9c8801a1e81a3492f7d5a0'
@@ -162,11 +163,36 @@ def manifest(archive, *, checked=0):
     return encoded
 
 
+def matched_panels(archive):
+    # Only the third original panel remained unseen by all four clients.
+    third = json.loads(manifest(archive, checked=7))['panels'][2]
+    pool = [third[i] for i in (0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 17)]
+    # Missing required rows, setup errors or incomplete control pairs.
+    failed = {'25858f9f', '5e0d6dc1', '6dd402c0', '52708364', 'f0341c0b', 'de4a1c1a', '415e08c2'}
+    for reserves in (False, True):
+        queue = json.loads(fresh_queue(archive, disjoint=True, reserves=reserves))['queue']
+        pool.extend(queue)
+    panels = [[], [], []]
+    for repo, count in [('element-hq__element-web', 1), ('ansible__ansible', 7),
+                        ('internetarchive__openlibrary', 4), ('qutebrowser__qutebrowser', 8)]:
+        prefix = f'instance_{repo}-'
+        entries = [e for e in pool if e['task'].startswith(prefix) and e['task'][len(prefix):][:8] not in failed]
+        entries.sort(key=lambda e: sha256((SEED + e['task']).encode()).digest())
+        for i, entry in enumerate(entries[:3 * count]):
+            entry.pop('replaces', None)
+            panels[i % 3].append(dict(entry, repo=repo))
+    encoded = json.dumps(dict(rev=REV, seed=SEED, panels=panels), sort_keys=True, indent=2).encode()
+    if sha256(encoded).hexdigest() != MATCHED_SHA:
+        raise ValueError('Pro V2 matched panels differ from the frozen selection')
+    return encoded
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path)
     parser.add_argument('output', type=Path)
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument('--matched-panels', action='store_true', help='freeze three matched panels from verified controls')
     controls.add_argument('--fresh-queue', action='store_true', help='select unused controls, not scored panels')
     controls.add_argument('--disjoint-queue', action='store_true', help='exclude even partially repeated failing tests')
     controls.add_argument('--reserve-queue', action='store_true', help='select controls disjoint from all previous pins')
@@ -185,7 +211,9 @@ if __name__ == '__main__':
     controls.add_argument('--overlap-reserves', dest='checked', action='store_const', const=7,
                           help='also replace the MiMo task that overlapped a local benchmark')
     args = parser.parse_args()
-    if args.fresh_queue or args.disjoint_queue or args.reserve_queue:
+    if args.matched_panels:
+        encoded = matched_panels(args.archive)
+    elif args.fresh_queue or args.disjoint_queue or args.reserve_queue:
         encoded = fresh_queue(args.archive, disjoint=args.disjoint_queue, reserves=args.reserve_queue)
     else:
         encoded = manifest(args.archive, checked=args.checked)

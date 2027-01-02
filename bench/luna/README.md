@@ -164,6 +164,19 @@ two each from Ansible, Flipt and qutebrowser. Their 41 tests to fix are disjoint
 from one another and from all previously pinned candidates, including those
 excluded from the earlier queues. This leaves the original queue order intact.
 
+Use `--matched-panels` to reproduce three new panels of 20 tasks. Each has one
+Element Web, seven Ansible, four OpenLibrary and eight qutebrowser tasks. The
+selector deals each repository in seeded order across panels. All 60 bases are
+distinct and the 472 tests to fix do not overlap. Each pristine report showed
+at least one required failure and each reference passed all required checks.
+
+The pool includes unused tasks from the original third panel, along with the
+disjoint and reserve queues. Retire the original third panel if you use this
+selection. Never run both. Exclude interrupted controls, incomplete reports,
+setup errors, dirty baselines and repeated fixes. Neither Flipt reference passed,
+and only two clean NodeBB tasks remained for three panels. WebClients parser
+diagnostics do not qualify. These controls establish eligibility, not scores.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows
 against the manifest used for that run. For the panel-one replacements, use:
