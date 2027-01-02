@@ -173,8 +173,22 @@ on the reference. It counts repeated display names once when all rows agree.
 Conflicting, missing, skipped or errored required tests need review. This checks the test
 reports only; verify the image digest and clean starting commit separately.
 
+For WebClients, both pinned Jest parsers omit failures marked `✕`. Keep the
+pristine `run-script-stdout.txt` and `run-script-stderr.txt` beside `output.json`.
+To diagnose an omission, run:
+
+```sh
+python3 -B bench/luna/pro_jest.py "$archive" "$task_id" pristine reference/output.json
+```
+
+This replays the pinned parser twice in a temporary directory. The first run
+must reproduce the original report. Replacing only leading `✕` markers with
+`✗` must preserve every row and add only required failures matching the Jest
+failure count. The diagnostic neither changes the reward nor admits a task
+to a panel.
+
 For a completed patch, append `--candidate client/output.json` to the same
-command. The `candidate` section lists fixes, regressions and remaining failures
+`pro_control.py` command. The `candidate` section lists fixes, regressions and remaining failures
 relative to the pristine run. A required test that passed before the edit and
 fails afterward counts as a regression even if the fixture labels it fail-to-pass.
 These diagnostics do not change the official reward.

@@ -4,9 +4,26 @@ import unittest
 from holdout_report import CLIENTS, summarize
 from official_grade import pro_test_names
 from pro_control import NODEBB_BASELINES, check_control, check_incomplete, check_metrics, check_replay, check_rotation
+from pro_jest import check_omissions
 
 
 class ProTests(unittest.TestCase):
+    def test_jest_marker_replay_can_only_explain_missing_failures(self):
+        config = dict(fail_to_pass=['broken'], pass_to_pass=['stable'])
+        stable = dict(name='stable', status='PASSED')
+        failure = dict(name='broken', status='FAILED')
+        original = dict(tests=[stable])
+        reference = dict(tests=[stable, dict(failure, status='PASSED')])
+        replay = dict(tests=[failure, stable])
+        self.assertEqual(check_omissions(config, original, replay, reference, 1)['omitted_failures'], ['broken'])
+        for report, count in [(reference, 1), (replay, 2), (dict(tests=[failure]), 1),
+                              (dict(tests=[failure, failure, stable]), 2),
+                              (dict(tests=[stable, dict(failure, name='unrelated')]), 1)]:
+            with self.subTest(report=report, count=count), self.assertRaises(ValueError):
+                check_omissions(config, original, report, reference, count)
+        with self.assertRaises(ValueError):
+            check_control(config, original, reference)
+
     def test_native_continuations_cover_the_rotation_once(self):
         order = ['codex', 'opencode', 'fx', 'tk']
         head = 'a' * 40
