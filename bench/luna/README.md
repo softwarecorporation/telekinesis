@@ -130,6 +130,12 @@ so keep those attempts as diagnostics only. The next two verified Element
 reserves, `f63160f3` and `aeabf3b1`, take their slots and client order. Keep
 slots 2 through 59 unchanged. Do not rerun a client on an exposed task.
 
+Use `--rate-limit-reserves` to keep those substitutions and replace panel two's
+zero-based slots 3 and 5 after GLM returned HTTP 429. Exclude the entire
+interrupted quartet in each slot, including any completed edits. Element
+`18c03daa` and Ansible `bec27fb4` inherit the original client rotations. The
+selector skips `6205c704` because its pristine report omitted eight required tests.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows
 against the manifest used for that run. For the panel-one replacements, use:
