@@ -186,11 +186,14 @@ checks the submitted patch and output hashes, and compares the official rewards
 and exit codes with the required tests. `verified_replay` names the client only
 after these checks pass.
 
-For the two-turn native MiMo run, add `--metrics` and keep `result.json` and
+For two-turn native runs, add `--metrics` and keep `result.json` and
 `usage.jsonl` beside `generation.json`. The checker compares the recorded calls
 with the client ledger, requires both turns to finish within 600 seconds each
 without retries, and checks elapsed time and peak memory for consistency.
-It cannot independently measure the original process or authenticate the logs.
+`metrics.turns` lists the edit and review in order. Each entry reports elapsed
+seconds, request count and `provider_wall_s`, the sum of request durations
+including network time. That time is already part of `wall_s`.
+The checker cannot independently measure the original process or authenticate the logs.
 Only compare time and memory on tasks all four clients passed. A failed patch
 can have valid measurements without contributing to either median.
 

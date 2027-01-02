@@ -199,18 +199,21 @@ def check_metrics(generation, result, usage):
             or [t['label'] for t in turns] != ['turn1', 'turn2']):
         raise ValueError('invalid native measurement')
     ledger = result['ledger']
+    breakdown = []
     for index, turn in enumerate(turns, 1):
         calls = [row for row in ledger if row['turn'] == index]
+        provider_wall = sum(c['wall_s'] for c in calls)
         if (not calls or calls[-1]['finish'] != 'stop' or turn['status'] != 'completed'
                 or type(turn['exit']) is not int or turn['exit'] != 0
                 or type(turn['wall_s']) not in (int, float) or not 0 < turn['wall_s'] <= 600
-                or sum(c['wall_s'] for c in calls) > turn['wall_s'] + (len(calls) + 1) * 0.0005
+                or provider_wall > turn['wall_s'] + (len(calls) + 1) * 0.0005
                 or (result['client'] == 'tk' and turn['stop_reason'] != 'end_turn')):
             raise ValueError(f'incomplete native turn {index}')
+        breakdown.append(dict(wall_s=turn['wall_s'], provider_wall_s=round(provider_wall, 3), requests=len(calls)))
     # Each duration is rounded independently to milliseconds by the native runner.
     if wall + 0.002 < sum(t['wall_s'] for t in turns):
         raise ValueError('client time shorter than its turns')
-    return dict(wall_s=wall, peak_bytes=peak, requests=len(ledger))
+    return dict(wall_s=wall, peak_bytes=peak, requests=len(ledger), turns=breakdown)
 
 
 if __name__ == '__main__':
