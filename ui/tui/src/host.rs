@@ -141,8 +141,14 @@ pub fn apply_scope(agent: &mut Agent, scope: Scope) {
     let profile = mode::profile(scope);
     agent.policy.apply_scope(&profile.policy);
     agent.set_policy(agent.policy.clone());
-    let base =
+    let mut base =
         crate::memory::inject_pager(include_str!("../SYSTEM_PROMPT.md"), &agent.workspace_root);
+    if scope == Scope::Coding && std::thread::available_parallelism().is_ok_and(|n| n.get() == 1) {
+        base.push_str(
+            "\n\nOnly one CPU is available. When choosing test commands, prefer serial execution \
+             (for example, Jest --runInBand). Keep user and project commands unchanged.",
+        );
+    }
     agent.set_system_prompt(mode::compose_prompt(Some(&base), &profile));
     let prewalk = session_prewalk(&agent.model);
     apply_prewalk_model(agent, &prewalk.lock());
@@ -283,6 +289,20 @@ mod tests {
         apply_scope(&mut agent, Scope::Research);
         apply_scope(&mut agent, Scope::Coding);
         assert!(agent.authorizer.is_some());
+    }
+
+    #[test]
+    fn serial_test_guidance_is_limited_to_single_cpu_coding_sessions() {
+        let mut agent = Agent::new();
+        let single_cpu = std::thread::available_parallelism().is_ok_and(|n| n.get() == 1);
+        for scope in [Scope::Coding, Scope::Research, Scope::Coding] {
+            apply_scope(&mut agent, scope);
+            let prompt = agent.system_prompt.as_deref().unwrap();
+            assert_eq!(
+                prompt.matches("--runInBand").count(),
+                usize::from(single_cpu && scope == Scope::Coding)
+            );
+        }
     }
 
     #[test]
