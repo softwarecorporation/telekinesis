@@ -155,7 +155,15 @@ beside that file and each `grade.json` beside its pristine or candidate `output.
 The checker matches both reports to the pinned image, task and starting commit,
 checks the submitted patch and output hashes, and compares the official rewards
 and exit codes with the required tests. `verified_replay` names the client only
-after these checks pass. It does not verify timing or provider usage.
+after these checks pass.
+
+For the two-turn native MiMo run, add `--metrics` and keep `result.json` and
+`usage.jsonl` beside `generation.json`. The checker compares the recorded calls
+with the client ledger, requires both turns to finish within 600 seconds each
+without retries, and checks elapsed time and peak memory for consistency.
+It cannot independently measure the original process or authenticate the logs.
+Only compare time and memory on tasks all four clients passed. A failed patch
+can have valid measurements without contributing to either median.
 
 ## Reproduce the Luna comparison
 

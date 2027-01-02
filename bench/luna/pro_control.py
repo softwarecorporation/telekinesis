@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import re
 
@@ -64,6 +65,49 @@ def check_replay(entry, generation, patch, pristine, candidate, passed):
         raise ValueError('grader used a different patch')
 
 
+def check_metrics(generation, result, usage):
+    for key in ('client', 'base_head', 'patch_sha256', 'apply_check', 'completed', 'incomplete', 'stop_reason'):
+        if result[key] != generation[key] or type(result[key]) is not type(generation[key]):
+            raise ValueError(f'mismatched client result: {key}')
+    turns = result['turns']
+    wall = result['client_wall_s']
+    launch, peak = result['memory_peak_at_launch_bytes'], result['memory_peak_bytes']
+    if (result['client_error'] is not None or result['provider'] is not False
+            or type(result['git_before_peak']) is not int or result['git_before_peak'] != 0
+            or type(launch) is not int or type(peak) is not int or not 0 < launch <= peak
+            or type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0
+            or [t['label'] for t in turns] != ['turn1', 'turn2']):
+        raise ValueError('invalid native measurement')
+    ledger = result['ledger']
+    if (type(generation['requests']) is not int or generation['requests'] != len(ledger)
+            or usage != [dict(row, failed=False, reason='') for row in ledger]
+            or any(record['failed'] is not False or record['retry'] is not False for record in usage)):
+        raise ValueError('usage log differs from native ledger')
+    previous = 1
+    for row in ledger:
+        if (type(row['turn']) is not int or not previous <= row['turn'] <= 2
+                or row['http_status'] != 200 or row['retry'] is not False
+                or row['finish'] not in ('stop', 'tool_calls') or not isinstance(row['usage'], dict)
+                or any(type(row['usage'].get(k)) is not int or row['usage'][k] <= 0
+                       for k in ('prompt_tokens', 'completion_tokens'))
+                or type(row['wall_s']) not in (int, float) or not 0 <= row['wall_s'] <= 600
+                or not re.fullmatch('[0-9a-f]{64}', row['request_sha256'])):
+            raise ValueError('invalid provider request')
+        previous = row['turn']
+    for index, turn in enumerate(turns, 1):
+        calls = [row for row in ledger if row['turn'] == index]
+        if (not calls or calls[-1]['finish'] != 'stop' or turn['status'] != 'completed'
+                or type(turn['exit']) is not int or turn['exit'] != 0
+                or type(turn['wall_s']) not in (int, float) or not 0 < turn['wall_s'] <= 600
+                or sum(c['wall_s'] for c in calls) > turn['wall_s'] + (len(calls) + 1) * 0.0005
+                or (result['client'] == 'tk' and turn['stop_reason'] != 'end_turn')):
+            raise ValueError(f'incomplete native turn {index}')
+    # Each duration is rounded independently to milliseconds by the native runner.
+    if wall + 0.002 < sum(t['wall_s'] for t in turns):
+        raise ValueError('client time shorter than its turns')
+    return dict(wall_s=wall, peak_bytes=peak, requests=len(ledger))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
@@ -72,7 +116,10 @@ if __name__ == '__main__':
     parser.add_argument('reference', type=Path, help='reference verifier output.json')
     parser.add_argument('--candidate', type=Path, help='compare a completed patch against pristine output')
     parser.add_argument('--generation', type=Path, help='verify the submission and both replay records')
+    parser.add_argument('--metrics', action='store_true', help='check native result.json and usage.jsonl beside generation')
     args = parser.parse_args()
+    if args.metrics and not args.generation:
+        parser.error('--metrics requires --generation')
     if args.generation and not args.candidate:
         parser.error('--generation requires --candidate')
     data = args.manifest.read_bytes()
@@ -95,4 +142,8 @@ if __name__ == '__main__':
                      (json.loads(args.candidate.with_name('grade.json').read_bytes()), candidate),
                      not result['regressed'] and not result['still_failing'])
         counts['verified_replay'] = generation['client']
+        if args.metrics:
+            result = json.loads(args.generation.with_name('result.json').read_bytes())
+            usage = args.generation.with_name('usage.jsonl').read_bytes().splitlines()
+            counts['metrics'] = check_metrics(generation, result, [json.loads(line) for line in usage])
     print(json.dumps(dict(task=args.task.name, **counts)))

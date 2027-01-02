@@ -3,10 +3,32 @@ import unittest
 
 from holdout_report import CLIENTS, summarize
 from official_grade import pro_test_names
-from pro_control import check_control, check_replay
+from pro_control import check_control, check_metrics, check_replay
 
 
 class ProTests(unittest.TestCase):
+    def test_native_metrics_require_two_complete_turns_and_matching_usage(self):
+        run = dict(client='tk', base_head='a' * 40, patch_sha256='b' * 64, apply_check=0,
+                   completed=True, incomplete=False, stop_reason='', requests=2)
+        turns = [dict(label=f'turn{i}', exit=0, wall_s=i, status='completed', stop_reason='end_turn')
+                 for i in (1, 2)]
+        ledger = [dict(turn=i, request_sha256=str(i) * 64, http_status=200, finish='stop', retry=False,
+                       wall_s=0.8, usage=dict(prompt_tokens=20, completion_tokens=5)) for i in (1, 2)]
+        result = dict(run, turns=turns, client_error=None, provider=False, client_wall_s=3.1,
+                      git_before_peak=0, memory_peak_at_launch_bytes=10, memory_peak_bytes=30, ledger=ledger)
+        usage = [dict(row, failed=False, reason='') for row in ledger]
+        self.assertEqual(check_metrics(run, result, usage), dict(wall_s=3.1, peak_bytes=30, requests=2))
+        for change in [dict(turns=turns[:1]), dict(client_wall_s=2), dict(memory_peak_bytes=9),
+                       dict(patch_sha256='c' * 64), dict(git_before_peak=1)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_metrics(run, dict(result, **change), usage)
+        with self.assertRaises(ValueError):
+            check_metrics(run, result, usage[:-1])
+        for change in [dict(retry=True), dict(turn=1), dict(finish='tool_calls'), dict(wall_s=2.1)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_metrics(run, dict(result, ledger=[ledger[0], dict(ledger[1], **change)]),
+                              [usage[0], dict(usage[1], **change)])
+
     def test_replay_binds_raw_results_to_the_completed_submission(self):
         entry = dict(task='issue', image='image@sha256:abc')
         head = 'a' * 40
