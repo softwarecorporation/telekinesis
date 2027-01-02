@@ -113,8 +113,13 @@ def summarize(panels, rows):
                 raise ValueError(f'invalid {field}: {key}')
         by_pair[key] = row
     reports = []
+    seen = set()
     for panel in panels:
         tasks = [entry['task'] for entry in panel]
+        for task in tasks:
+            if task in seen:
+                raise ValueError(f'duplicate task: {task}')
+            seen.add(task)
         missing = sum((task, client) not in by_pair for task in tasks for client in CLIENTS)
         if missing:
             reports.append(dict(missing=missing, qualifies=False))
@@ -126,7 +131,7 @@ def summarize(panels, rows):
             for field in ('wall_s', 'peak_bytes'):
                 medians[field] = {c: median(by_pair[t, c][field] for t in shared) for c in CLIENTS}
         lead = passes['tk'] - max(passes[c] for c in CLIENTS[1:])
-        qualifies = len(set(tasks)) >= 20 and bool(shared) and 100 * lead >= 5 * len(tasks) and all(
+        qualifies = len(tasks) >= 20 and bool(shared) and 100 * lead >= 5 * len(tasks) and all(
             5 * values['tk'] <= 4 * values[c] for values in medians.values() for c in CLIENTS[1:])
         report = dict(passes=passes, shared=len(shared), medians=medians, qualifies=qualifies)
         if OPA in tasks:

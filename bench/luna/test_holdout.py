@@ -169,6 +169,11 @@ class PanelTests(unittest.TestCase):
     def report(self):
         return summarize([self.panel], self.rows)[0]
 
+    def test_one_winning_task_cannot_count_twice(self):
+        for panels in [[self.panel + self.panel[-1:]], [self.panel, self.panel[-1:]]]:
+            with self.subTest(panels=panels), self.assertRaisesRegex(ValueError, 'duplicate task'):
+                summarize(panels, self.rows)
+
     def test_changed_only_audit_cannot_create_or_hide_an_accuracy_lead(self):
         task = 'opa-rego-rule-profiling'
         self.panel[0]['task'] = task
