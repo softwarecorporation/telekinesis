@@ -189,40 +189,43 @@ def check_incomplete(attempt, result, usage, patch):
             or type(turns[-1]['exit']) is not int or turns[-1]['exit'] == 0
             or (attempt['stop_reason'] == 'deadline' and not turns[-1]['wall_s'] >= 600)):
         raise ValueError('inconsistent incomplete attempt')
-    check_completed_turns(result, turns[:-1])
+    check_measurements(result)
 
 
 def check_metrics(generation, result, usage):
     check_ledger(generation, result, usage)
+    if (generation['stop_reason'] or generation['completed'] is not True or generation['incomplete'] is not False
+            or [t['label'] for t in result['turns']] != ['turn1', 'turn2']):
+        raise ValueError('invalid native completion')
+    return check_measurements(result)
+
+
+def check_measurements(result):
     turns = result['turns']
     wall = result['client_wall_s']
     launch, peak = result['memory_peak_at_launch_bytes'], result['memory_peak_bytes']
-    if (generation['stop_reason'] or generation['completed'] is not True or generation['incomplete'] is not False
-            or type(result['git_before_peak']) is not int or result['git_before_peak'] != 0
+    if (type(result['git_before_peak']) is not int or result['git_before_peak'] != 0
             or type(launch) is not int or type(peak) is not int or not 0 < launch <= peak
-            or type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0
-            or [t['label'] for t in turns] != ['turn1', 'turn2']):
+            or type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0):
         raise ValueError('invalid native measurement')
-    breakdown = check_completed_turns(result, turns)
-    # Each duration is rounded independently to milliseconds by the native runner.
-    if wall + 0.002 < sum(t['wall_s'] for t in turns):
-        raise ValueError('client time shorter than its turns')
-    return dict(wall_s=wall, peak_bytes=peak, requests=len(result['ledger']), turns=breakdown)
-
-
-def check_completed_turns(result, turns):
     breakdown = []
     for index, turn in enumerate(turns, 1):
         calls = [row for row in result['ledger'] if row['turn'] == index]
         provider_wall = sum(c['wall_s'] for c in calls)
-        if (not calls or calls[-1]['finish'] != 'stop' or turn['status'] != 'completed'
+        if (not calls or type(turn['wall_s']) not in (int, float) or not math.isfinite(turn['wall_s'])
+                or turn['wall_s'] <= 0 or provider_wall > turn['wall_s'] + (len(calls) + 1) * 0.0005):
+            raise ValueError(f'invalid native turn duration {index}')
+        if result['incomplete'] and index == len(turns):
+            break
+        if (calls[-1]['finish'] != 'stop' or turn['status'] != 'completed' or turn['wall_s'] > 600
                 or type(turn['exit']) is not int or turn['exit'] != 0
-                or type(turn['wall_s']) not in (int, float) or not 0 < turn['wall_s'] <= 600
-                or provider_wall > turn['wall_s'] + (len(calls) + 1) * 0.0005
                 or (result['client'] == 'tk' and turn['stop_reason'] != 'end_turn')):
             raise ValueError(f'incomplete native turn {index}')
         breakdown.append(dict(wall_s=turn['wall_s'], provider_wall_s=round(provider_wall, 3), requests=len(calls)))
-    return breakdown
+    # Each duration is rounded independently to milliseconds by the native runner.
+    if wall + 0.002 < sum(t['wall_s'] for t in turns):
+        raise ValueError('client time shorter than its turns')
+    return dict(wall_s=wall, peak_bytes=peak, requests=len(result['ledger']), turns=breakdown)
 
 
 if __name__ == '__main__':

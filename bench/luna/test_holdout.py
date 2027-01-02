@@ -47,9 +47,15 @@ class ProTests(unittest.TestCase):
         call = dict(turn=1, request_sha256='b' * 64, http_status=200, finish=None, usage=None,
                     retry=False, wall_s=90)
         result = dict(run, ledger=[call], client_error=None, provider=True,
-                      turns=[dict(label='turn1', status='stopped', exit=1)])
+                      client_wall_s=91, git_before_peak=0, memory_peak_at_launch_bytes=10, memory_peak_bytes=30,
+                      turns=[dict(label='turn1', status='stopped', exit=1, wall_s=90)])
         usage = [dict(call, failed=True, reason='truncated')]
         check_incomplete(run, result, usage, b'partial')
+        for change in [dict(client_wall_s=89), dict(memory_peak_bytes=9), dict(git_before_peak=1),
+                       dict(turns=[dict(result['turns'][0], wall_s=89)]),
+                       dict(turns=[dict(result['turns'][0], wall_s=float('nan'))])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_incomplete(run, dict(result, **change), usage, b'partial')
         with self.assertRaises(ValueError):
             check_incomplete(run, result, usage, b'')
         with self.assertRaises(ValueError):
@@ -65,7 +71,8 @@ class ProTests(unittest.TestCase):
         call = dict(turn=1, request_sha256='b' * 64, http_status=200, finish='tool_calls',
                     usage=dict(prompt_tokens=50, completion_tokens=10), retry=False, wall_s=3)
         turn = dict(label='turn1', status='stopped', exit=124, wall_s=600)
-        result = dict(run, ledger=[call], client_error=None, provider=False, turns=[turn])
+        result = dict(run, ledger=[call], client_error=None, provider=False, turns=[turn],
+                      client_wall_s=600, git_before_peak=0, memory_peak_at_launch_bytes=10, memory_peak_bytes=30)
         usage = [dict(call, failed=False, reason='')]
         check_incomplete(run, result, usage, b'')
         with self.assertRaises(ValueError):
@@ -78,7 +85,7 @@ class ProTests(unittest.TestCase):
         edit = dict(turn, status='completed', exit=0, wall_s=4)
         review = dict(turn, label='turn2')
         ledger = [dict(call, finish='stop'), dict(call, turn=2)]
-        result = dict(result, turns=[edit, review], ledger=ledger, requests=2)
+        result = dict(result, turns=[edit, review], ledger=ledger, requests=2, client_wall_s=604)
         usage = [dict(row, failed=False, reason='') for row in ledger]
         check_incomplete(run, result, usage, b'')
         ledger[0]['finish'] = usage[0]['finish'] = 'tool_calls'
