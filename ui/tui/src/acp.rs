@@ -39,6 +39,7 @@ pub struct AcpSession {
     pub cancelled: bool,
     pub turns: usize,
     cancellation: CancellationHandle,
+    guardrail_stop: Arc<Mutex<Option<String>>>,
     agent: Arc<tokio::sync::Mutex<Agent>>,
 }
 
@@ -81,7 +82,16 @@ impl AcpHost {
 
     fn handle_session_new(&self, id: Value) -> Value {
         let sid = Uuid::new_v4().to_string();
-        let agent = (self.spawn)();
+        let mut agent = (self.spawn)();
+        let guardrail_stop = Arc::new(Mutex::new(None));
+        let stop = guardrail_stop.clone();
+        agent.subscribe(move |event| {
+            if let rx4::agent::Event::GuardrailStop { tool, reason } = event {
+                *stop.lock() = Some(format!(
+                    "incomplete turn: guardrail stopped {tool}: {reason}"
+                ));
+            }
+        });
         self.sessions.lock().insert(
             sid.clone(),
             AcpSession {
@@ -89,6 +99,7 @@ impl AcpHost {
                 cancelled: false,
                 turns: 0,
                 cancellation: agent.cancellation_handle(),
+                guardrail_stop,
                 agent: Arc::new(tokio::sync::Mutex::new(agent)),
             },
         );
@@ -157,29 +168,36 @@ impl AcpHost {
                 return error_response(id, -32002, "session cancelled");
             }
             session.turns += 1;
+            *session.guardrail_stop.lock() = None;
         }
         let result = agent.prompt(prompt).await;
-        if self.sessions.lock()[sid].cancelled {
+        let sessions = self.sessions.lock();
+        let session = &sessions[sid];
+        if session.cancelled {
             return error_response(id, -32002, "session cancelled");
         }
+        let stop = session.guardrail_stop.lock().take();
+        drop(sessions);
         match result {
             Ok(()) => {
-                let (content, message_count) = {
-                    let msgs = agent.messages.read();
-                    let content = msgs
-                        .iter()
-                        .rev()
-                        .find(|m| m.role == Role::Assistant)
-                        .map(|m| m.content.clone())
-                        .unwrap_or_default();
-                    (content, msgs.len())
+                if let Some(reason) = stop {
+                    return error_response(id, -32000, &reason);
+                }
+                // rx4 can return Ok after a tool round without a final answer.
+                let msgs = agent.messages.read();
+                let Some(answer) = msgs.last().filter(|m| {
+                    m.role == Role::Assistant
+                        && m.tool_calls.is_empty()
+                        && !m.content.trim().is_empty()
+                }) else {
+                    return error_response(id, -32000, "incomplete turn: no final response");
                 };
                 ok_response(
                     id,
                     json!({
                         "sessionId": sid,
-                        "content": content,
-                        "messageCount": message_count,
+                        "content": answer.content,
+                        "messageCount": msgs.len(),
                     }),
                 )
             }
@@ -570,6 +588,24 @@ mod tests {
             if messages.last().is_some_and(|m| m.content == "wait") {
                 return Ok(Box::new(futures::stream::pending()));
             }
+            if messages.last().is_some_and(|m| m.content == "inspect")
+                || messages
+                    .iter()
+                    .rev()
+                    .take_while(|m| m.content != "continue")
+                    .any(|m| m.content == "repeat lookup")
+            {
+                use rx4::provider::StreamEvent;
+                return Ok(Box::new(futures::stream::iter([
+                    Ok(StreamEvent::Delta("Checking now".into())),
+                    Ok(StreamEvent::ToolCall(rx4::agent::ToolCall {
+                        id: "lookup".into(),
+                        name: "read".into(),
+                        arguments: "{}".into(),
+                    })),
+                    Ok(StreamEvent::Done),
+                ])));
+            }
             Ok(Box::new(futures::stream::iter([
                 Ok(rx4::provider::StreamEvent::Delta("ok".into())),
                 Ok(rx4::provider::StreamEvent::Done),
@@ -625,6 +661,41 @@ mod tests {
         let response: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(response["id"], 2);
         assert_eq!(response["error"]["code"], -32002);
+    }
+
+    #[tokio::test]
+    async fn guardrail_stop_reports_the_reason_only_for_that_prompt() {
+        let host = scripted_host();
+        let sid = new_session(&host, 1).await;
+        let agent = host.sessions.lock()[&sid].agent.clone();
+        agent
+            .lock()
+            .await
+            .set_guardrails(rx4::guardrails::GuardrailConfig {
+                same_tool_failure_halt_after: 3,
+                ..Default::default()
+            });
+        let response = prompt(&host, 2, &sid, "repeat lookup").await;
+        assert_eq!(response["error"]["code"], -32000);
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("guardrail") && message.contains("read"),
+            "{message}"
+        );
+        let next = prompt(&host, 3, &sid, "continue").await;
+        assert_eq!(next["result"]["content"], "ok");
+    }
+
+    #[tokio::test]
+    async fn tool_limit_does_not_return_progress_as_a_final_answer() {
+        let host = scripted_host();
+        let sid = new_session(&host, 1).await;
+        let agent = host.sessions.lock()[&sid].agent.clone();
+        agent.lock().await.max_tool_iterations = 1;
+        let response = prompt(&host, 2, &sid, "inspect").await;
+        assert_eq!(response["error"]["code"], -32000, "{response}");
+        let next = prompt(&host, 3, &sid, "continue").await;
+        assert_eq!(next["result"]["content"], "ok");
     }
 
     #[tokio::test]
