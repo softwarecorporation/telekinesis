@@ -65,9 +65,13 @@ def pinned_entry(task, files, images):
                 hashes={name: sha256(data).hexdigest() for name, data in files.items()})
 
 
-def fresh_queue(archive):
+def fresh_queue(archive, *, disjoint=False):
     tasks = load_tasks(archive)
     images = json.loads(Path(__file__).with_name('pro_fresh_images.json').read_bytes())
+    expected = '54c42376781043cecde8dc766af366e3a1c3ba7dc0d1a9fecd5e7749ebae70fa'
+    if disjoint:
+        images.update(json.loads(Path(__file__).with_name('pro_web_images.json').read_bytes()))
+        expected = '07f0a595d685bc62f8c05123d387d4a8e0b5b38e3b6280f2bf0d001064a35b2b'
     prior = set(json.loads(Path(__file__).with_name('pro_images.json').read_bytes()))
     prior.update([*PRO, CALIBRATION])
     # Prior exclusions without a published image pin.
@@ -75,6 +79,7 @@ def fresh_queue(archive):
                                                   'instance_qutebrowser__qutebrowser-473a15f7',
                                                   'instance_qutebrowser__qutebrowser-e15d2663')))
     seen = set()
+    used_tests = set()
     queue = []
     for task in sorted(prior) + sorted(images, key=lambda t: sha256((SEED + t).encode()).digest()):
         files = tasks[task]
@@ -83,16 +88,20 @@ def fresh_queue(archive):
         keys = {('prompt', files['instruction.md']), ('patch', files['tests/test_patch.patch']), ('fixes', fixes)}
         if task in prior:
             seen.update(keys)
+            used_tests.update(fixes)
             continue
         if seen & keys:
             continue
         seen.update(keys)
+        if disjoint and not used_tests.isdisjoint(fixes):
+            continue
+        used_tests.update(fixes)
         regressions = pro_test_names(tests['pass_to_pass'])
         if EXCLUDE.search(files['instruction.md'].decode()) or not fixes or not regressions or fixes & regressions:
             raise ValueError(f'unexpected task: {task}')
         queue.append(pinned_entry(task, files, images))
     encoded = json.dumps(dict(rev=REV, seed=SEED, queue=queue), sort_keys=True, indent=2).encode()
-    if sha256(encoded).hexdigest() != '54c42376781043cecde8dc766af366e3a1c3ba7dc0d1a9fecd5e7749ebae70fa':
+    if sha256(encoded).hexdigest() != expected:
         raise ValueError('Pro V2 control queue differs from the frozen selection')
     return encoded
 
@@ -151,6 +160,7 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     controls = parser.add_mutually_exclusive_group()
     controls.add_argument('--fresh-queue', action='store_true', help='select unused controls, not scored panels')
+    controls.add_argument('--disjoint-queue', action='store_true', help='exclude even partially repeated failing tests')
     controls.add_argument('--panel-one', dest='checked', action='store_const', const=1, default=0,
                           help='apply the two panel-one control substitutions')
     controls.add_argument('--panel-two', dest='checked', action='store_const', const=2,
@@ -166,7 +176,10 @@ if __name__ == '__main__':
     controls.add_argument('--overlap-reserves', dest='checked', action='store_const', const=7,
                           help='also replace the MiMo task that overlapped a local benchmark')
     args = parser.parse_args()
-    encoded = fresh_queue(args.archive) if args.fresh_queue else manifest(args.archive, checked=args.checked)
+    if args.fresh_queue or args.disjoint_queue:
+        encoded = fresh_queue(args.archive, disjoint=args.disjoint_queue)
+    else:
+        encoded = manifest(args.archive, checked=args.checked)
     with args.output.open('xb') as out:
         out.write(encoded)
     print(sha256(encoded).hexdigest())

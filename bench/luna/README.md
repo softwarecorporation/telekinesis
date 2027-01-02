@@ -152,6 +152,13 @@ That leaves 69 of the [74 pinned candidates](pro_fresh_images.json): 37 qutebrow
 20 Ansible and 12 OpenLibrary. This queue has no scores. Verify both controls
 and freeze the actual panels before sending any prompts to clients.
 
+Use `--disjoint-queue` for stricter controls. Ten of those 69 candidates share
+at least one test to fix with a prior task or an earlier selection, even though
+their full sets differ. Exclude those ten and include the [20 pinned WebClients
+tasks](pro_web_images.json). The resulting 79 candidates have no overlapping
+tests to fix. Preservation tests may repeat. A pinned image alone does not
+establish that its pristine and reference runs meet the control requirements.
+
 Save each verifier's raw `output.json`. A name on the verifier's “Missing tests”
 line can mean either a failure or a test that never ran. Check the actual rows
 against the manifest used for that run. For the panel-one replacements, use:
